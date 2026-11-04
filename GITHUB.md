@@ -57,11 +57,21 @@ a csatolt energy_daily.csv fájlt. Az e-mail nem tartalmaz letöltési vagy work
 A tárgy formátuma: `AUX Aura energiariport • YYYY-MM-DD HH:MM:SS CET/CEST • összesen: X,XX kWh`.
 Az összeg mindig a telepítés napjától (2026-09-16) a mai napig elérhető teljes
 fogyasztás, a mai részleges adattal együtt. Mérési adat nélkül „összesen: ismeretlen” szerepel.
-Az e-mail HTML formátumú: összesítés, napi átlag, medián és legnagyobb napi
-érték, beágyazott PNG oszlopdiagram és napi táblázat szerepel benne.
-Az átlag, a medián és a maximum csak a jelentett, nem részleges napokból készül.
-A grafikon a legutóbbi 31 napot mutatja (zöld: jelentett, barna: részleges,
-szürke kereszt: hiányzó adat). A táblázat és a CSV a teljes időszakot tartalmazza.
+Az e-mail HTML formátumú, beágyazott AUX logóval és PNG oszlopdiagrammal.
+Külön blokkokban látható az összeg, a napi átlag és medián, a minimum és maximum
+a dátumukkal, az utolsó 7 lezárt nap és az aktuális hónap ismert fogyasztása,
+a heti változás, az adatlefedettség, a lezárt/részleges/hiányzó napok száma,
+valamint a fogyasztásos és nulla fogyasztású lezárt napok száma.
+Az átlag, a medián, a minimum és a maximum csak a jelentett, nem részleges napokból készül.
+A 7 napos összeg a generálás napját megelőző 7 naptári napra vonatkozik;
+a havi összeg az aktuális hónap adatait tartalmazza, a mai részleges nappal együtt.
+A heti trend külön, kiemelt blokkban jelzi a növekedést, csökkenést vagy változatlanságot,
+a százalékos és kWh-eltérést, mindkét hét összegét és pontos dátumtartományát.
+Összehasonlítás csak két teljesen mért hétből készül. Nulla előző heti összegnél
+a kWh-eltérés látható, százalék nem számítható. A hiányos heti/havi összeg nem teljes időszaki fogyasztás.
+A grafikon a legutóbbi 31 napot mutatja (kék: jelentett, narancssárga: részleges,
+szürke kereszt: hiányzó adat). A HTML-táblázat a legutóbbi 14 napot mutatja,
+a legfrissebb nappal kezdve; a CSV és a szöveges levél a teljes időszakot tartalmazza.
 A kép magában a levélben utazik, nincs külső képkiszolgáló; képek tiltásakor
 is olvasható a táblázat. Szöveges levelezőhöz külön plain text változat készül.
 A grafikonhoz a workflow telepíti a `requirements-email.txt` függőségeit.
@@ -94,13 +104,13 @@ Hibás vagy hiányzó secret esetén a futás hibás lesz; a summary.json akkor 
 mentésre kerül, ha a script elindult. Felismerhető mérés hiányánál figyelmeztetés
 jelenik meg. A CSV-ben jelölt hiányzó napokat akkor is ellenőrizd, ha a futás sikeres.
 
-A workflow **minden vasárnap 20:00-kor, Europe/Budapest időzóna szerint**
+A workflow **minden szerdán és vasárnap 00:00-kor, Europe/Budapest időzóna szerint**
 automatikusan lefut és elküldi a fogyasztási riportot a meglévő EMAIL_TO secret
-címére. Az időzóna kezeli a téli és nyári időszámítást. A GitHub terhelésétől
+címére. A 00:00 az adott nap kezdete. Az időzóna kezeli a téli és nyári időszámítást. A GitHub terhelésétől
 függően az indítás késhet néhány percet.
 
-Az automatikus futás 2026-09-16-tól a futás napjáig kérdez; a vasárnapi nap
-még részleges. Ugyanazokat a secreteket használja, mint a kézi indítás.
+Az automatikus futás 2026-09-16-tól a futás napjáig kérdez; a futás napja
+még részleges lehet, éjfélkor rendszerint még nincs lezárt órája. Ugyanazokat a secreteket használja, mint a kézi indítás.
 A kézi indítás megmarad; a push nem indít felhőlekérdezést.
 Az első technikai próba a **Csak tesztek** opcióval secret nélkül is futtatható.
 

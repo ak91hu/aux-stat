@@ -12,7 +12,7 @@ kódjának elemzésével azonosítottuk; a szeptemberi havi és éves felhővál
 összevetése is megtörtént. Más eszközöknél és időszakoknál az eredményeket
 érdemes az alkalmazás megfelelő fogyasztási nézetével ellenőrizni.
 
-Helyben CSV-exportot készít; GitHub Actionsből kézzel vagy hetente futtatható,
+Helyben CSV-exportot készít; GitHub Actionsből kézzel vagy hetente kétszer futtatható,
 és HTML e-mailben is elküldi a napi bontást, a grafikont és a CSV-mellékletet.
 
 ## Automatikus kódellenőrzés
@@ -37,15 +37,21 @@ A repository: [ak91hu/aux-stat](https://github.com/ak91hu/aux-stat).
    oldalon válaszd a **Run workflow** lehetőséget a `main` ágon.
    Az emailes workflow mindig `2026-09-16`-tól a mai napig kérdez.
 
-A workflow vasárnap **20:00-kor, Europe/Budapest időzóna szerint** van
-ütemezve. A kézi indítás is elérhető; a push nem indít fogyasztáslekérést.
+A workflow **szerdán és vasárnap 00:00-kor, Europe/Budapest időzóna szerint**
+indul (az adott nap kezdetén), a téli és nyári időszámítást követve. A kézi indítás is elérhető; a push nem indít fogyasztáslekérést.
 Az új repóban a secreteket külön kell beállítani: a forráskód feltöltése
 nem másolja át másik repó belépési vagy SMTP-adatait.
 
 A **Csak tesztek** mód felhőbejelentkezés és e-mail-küldés nélkül fut.
 Normál futásnál az eredmények az `aux-energy-...` artifactban tölthetők le
-7 napig. Az e-mail összesítést, napi átlagot, mediánt, legnagyobb napi értéket,
-a legutóbbi 31 nap grafikonját és a teljes időszak CSV-jét tartalmazza.
+7 napig. Az AUX logós e-mail összesítést, napi átlagot, mediánt, minimumot és
+maximumot (dátummal), az utolsó 7 lezárt nap és az aktuális hónap ismert összegét,
+heti változást, adatlefedettséget, valamint fogyasztásos és nulla fogyasztású
+lezárt napok számát tartalmazza. A kiemelt heti trend nyíllal, százalékos és kWh-eltéréssel, a két hét összegével
+és dátumtartományával mutatja a változást. Csak két teljesen mért hét hasonlítható
+össze; nulla előző heti összegnél csak kWh-eltérés számítható. A grafikon 31 napot, a HTML-táblázat
+a legutóbbi 14 napot mutatja, a legfrissebbel kezdve; a CSV és a szöveges változat
+a teljes adatsort megőrzi. A logó és a grafikon beágyazott kép, külső letöltés nélkül.
 A tárgyban az „AUX Aura energiariport” szöveg, a generálás másodperc pontosságú
 időpontja és a telepítés óta ismert teljes fogyasztás szerepel „összesen” jelöléssel.
 A mai nap elérhető részleges fogyasztása is beleszámít; mérési adat nélkül az összeg ismeretlen.

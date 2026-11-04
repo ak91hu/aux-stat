@@ -21,3 +21,8 @@ The v2 AUX route, report names, fields and display semantics are independently
 implemented from static analysis of the AC Freedom application's bundled
 c0620000 product UI. See research/ENERGY_PROTOCOL.md for provenance and findings.
 The application APK and its Javascript are not distributed in the Windows bundle.
+
+The AUX trademark and logo belong to AUX. `assets/aux-logo.svg` is the logo
+from the official AUX website, retrieved 2026-11-04:
+https://www.aux-home.com/static/pages/static/image/logo.svg
+`assets/aux-logo.png` is a rasterized copy for email client compatibility.
