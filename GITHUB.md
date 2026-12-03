@@ -149,8 +149,8 @@ Az első technikai próba a **Csak tesztek** opcióval secret nélkül is futtat
 
 ## Online dashboard
 
-A friss adatok bármikor böngészőben is megnézhetők a Renderen futó, jelszóval
-védett dashboardon; beállítása a [README.md](README.md#online-dashboard-render)
+A friss adatok bármikor böngészőben is megnézhetők a Renderen futó, nyilvános
+dashboardon; beállítása a [README.md](README.md#online-dashboard-render)
 **Online dashboard (Render)** részében található. A Render a belépési adatokat
 saját környezeti változóiban tárolja; a GitHub-secreteket nem látja.
 

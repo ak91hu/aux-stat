@@ -22,7 +22,6 @@ jobs:
       - name: Render-szolgáltatás és környezeti változók
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           ACFREEDOM_USERNAME: ${{ secrets.ACFREEDOM_USERNAME }}
           ACFREEDOM_PASSWORD: ${{ secrets.ACFREEDOM_PASSWORD }}
           ACFREEDOM_DEVICE: ${{ vars.ACFREEDOM_DEVICE }}
@@ -37,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in RENDER_API_KEY DASHBOARD_PASSWORD ACFREEDOM_USERNAME ACFREEDOM_PASSWORD; do
+          for name in RENDER_API_KEY ACFREEDOM_USERNAME ACFREEDOM_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "::error::Hiányzó secret: $name. Lásd a README Online dashboard részét."
               missing=1
@@ -63,8 +62,8 @@ jobs:
           export ENV_VARS
           ENV_VARS=$(jq -cn '
             [{key: "PYTHONUNBUFFERED", value: "1"}, {key: "PYTHONUTF8", value: "1"}, {key: "MPLBACKEND", value: "Agg"},
-             {key: "DASHBOARD_USERNAME", value: "aux"}, {key: "DASHBOARD_REFRESH_MINUTES", value: "60"}]
-            + (["DASHBOARD_PASSWORD", "ACFREEDOM_USERNAME", "ACFREEDOM_PASSWORD", "ACFREEDOM_DEVICE", "ACFREEDOM_REGION",
+             {key: "DASHBOARD_REFRESH_MINUTES", value: "60"}]
+            + (["ACFREEDOM_USERNAME", "ACFREEDOM_PASSWORD", "ACFREEDOM_DEVICE", "ACFREEDOM_REGION",
                 "ENERGY_PRICE_HUF_PER_KWH", "WEATHER_LATITUDE", "WEATHER_LONGITUDE"]
                | map(select((env[.] // "") != "") | {key: ., value: env[.]}))')
 

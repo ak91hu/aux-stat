@@ -534,7 +534,7 @@ def chart_days(stats):
     return [first + timedelta(days=offset) for offset in range((stats["yesterday"] - first).days + 1)]
 
 
-def chart_png(stats):
+def chart_png(stats, dpi=None):
     """Render locally: the email never needs a public chart URL or external service."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -595,7 +595,7 @@ def chart_png(stats):
     for panel in panels:
         style_axis(panel)
     figure.tight_layout(pad=0.6)
-    return png(figure)
+    return png(figure, dpi)
 
 
 def style_axis(panel, grid="y"):
@@ -608,11 +608,15 @@ def style_axis(panel, grid="y"):
     panel.tick_params(colors=SECONDARY, labelsize=7.5, length=2)
 
 
-def png(figure):
-    """A 64-colour palette keeps the flat chart colours sharp at about a third of the size of a full-colour PNG."""
+def png(figure, dpi=None):
+    """Email: a 64-colour palette keeps the flat chart colours sharp at about a third of the size of a full-colour PNG.
+    With dpi (the dashboard) the image is rendered at that resolution in full colour, for zooming in."""
     from PIL import Image
 
     stream, output = io.BytesIO(), io.BytesIO()
+    if dpi:
+        figure.savefig(stream, format="png", facecolor="white", dpi=dpi)
+        return stream.getvalue()
     figure.savefig(stream, format="png", facecolor="white")
     stream.seek(0)
     Image.open(stream).convert("RGB").quantize(64, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE) \
@@ -620,7 +624,7 @@ def png(figure):
     return output.getvalue()
 
 
-def weather_png(stats):
+def weather_png(stats, dpi=None):
     """Each week's total against what the unit usually uses in that week's weather; the dashed bar is the forecast."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -672,10 +676,10 @@ def weather_png(stats):
                 fontsize=6.5, handlelength=1.3, columnspacing=0.9, labelcolor=TEXT)
     style_axis(axis)
     figure.tight_layout(pad=0.6)
-    return png(figure)
+    return png(figure, dpi)
 
 
-def grid_png(cells, columns, rows, row_labels, column_labels, left, right_labels=None, right=0.3):
+def grid_png(cells, columns, rows, row_labels, column_labels, left, right_labels=None, right=0.3, dpi=None):
     """Rounded cells in the style of a GitHub contribution graph; None has no data, BLANK is outside the record."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -700,14 +704,14 @@ def grid_png(cells, columns, rows, row_labels, column_labels, left, right_labels
     for row, (strong, light) in (right_labels or {}).items():
         axis.text(columns + 0.4, row + 0.5, strong, ha="left", va="center", fontsize=7.5, color=INK, fontweight="bold")
         axis.text(columns + right - 0.1, row + 0.5, light, ha="right", va="center", fontsize=7.5, color=SECONDARY)
-    return png(figure)
+    return png(figure, dpi)
 
 
 def calendar_start(stats):
     return stats["yesterday"] - timedelta(days=stats["yesterday"].weekday() + 7 * 52)
 
 
-def calendar_png(stats):
+def calendar_png(stats, dpi=None):
     start, yesterday = calendar_start(stats), stats["yesterday"]
     cells, months = {}, {}
     for offset in range((yesterday - start).days + 1):
@@ -716,10 +720,10 @@ def calendar_png(stats):
         if day.day == 1:
             months[(offset + 6) // 7] = MONTHS[day.month - 1]
     return grid_png(cells, 53, 7, {0: "H", 2: "Sze", 4: "P"}, {column: label for column, label in months.items() if column < 52},
-                    2.2)
+                    2.2, dpi=dpi)
 
 
-def hours_png(stats):
+def hours_png(stats, dpi=None):
     cells, right = {}, {}
     for row, day in enumerate(stats["recent"]):
         hours = stats["hours"].get(day)
@@ -728,7 +732,7 @@ def hours_png(stats):
         right[row] = ((f"{on_hours(hours)} óra", f"{display_number(stats['known'].get(day))} kWh") if hours
                       else ("nincs adat", ""))
     return grid_png(cells, 24, len(stats["recent"]), {row: hu_date(day, weekday=True) for row, day in enumerate(stats["recent"])},
-                    {hour: f"{hour}:00" for hour in range(0, 24, 3)}, 5.6, right, 6.6)
+                    {hour: f"{hour}:00" for hour in range(0, 24, 3)}, 5.6, right, 6.6, dpi)
 
 
 def legend_html(labels):
@@ -765,7 +769,8 @@ def tile_rows(cells):
             + "</tbody></table>")
 
 
-def html_report(stats, total, price, images, workflow_status, trigger, generated_at, banner="", attachment=True):
+def html_report(stats, total, price, images, workflow_status, trigger, generated_at, banner="", attachment=True,
+                zoom=False):
     """images maps each picture to its src: a cid: reference in the email, a data: URI on the dashboard."""
     report_date, yesterday, first_day = stats["report_date"], stats["yesterday"], stats["first_day"]
     week_first = report_date - timedelta(days=7)
@@ -817,8 +822,18 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
     climate = f'<p style="margin:10px 0 0;font-size:13px;line-height:1.7;color:{TEXT};">{climate}</p>' if climate else ""
 
     def picture(key, alt):
-        return (f'<img src="{images[key]}" width="600" alt="{alt}" '
-                f'style="display:block;width:100%;max-width:600px;height:auto;margin:4px 0 0;">')
+        image = (f'<img src="{images[key]}" width="600" alt="{alt}" '
+                 f'style="display:block;width:100%;max-width:600px;height:auto;margin:4px 0 0;">')
+        if not zoom:
+            return image
+        # CSS-only lightbox (:target), so the page needs no script; the enlarged picture opens at full size on click.
+        return (f'<a id="img-{key}" href="#zoom-{key}" class="zoomable" title="Nagyítás">{image}</a>'
+                f'<p style="margin:4px 6px 0;{SMALL}">Nagyításhoz kattints a képre.</p>'
+                f'<div id="zoom-{key}" class="zoom" role="dialog" aria-label="Nagyított kép">'
+                f'<a href="#img-{key}" class="zoom-close" aria-label="Bezárás">&times;</a>'
+                f'<a href="{images[key]}" target="_blank" rel="noopener" title="Megnyitás teljes méretben">'
+                f'<img src="{images[key]}" alt="{alt}"></a>'
+                f'<p class="zoom-hint">A képre kattintva teljes méretben, új lapon nyílik meg. Bezárás: &times; vagy vissza gomb.</p></div>')
 
     forecast = ""
     if stats["forecast"]:

@@ -1,4 +1,4 @@
-# Render Blueprint: password-protected web dashboard of the AUX energy report.
+# Render Blueprint: public web dashboard of the AUX energy report.
 # Render → New → Blueprint → this repository. Values marked sync: false are asked for once on creation.
 services:
   - type: web
@@ -19,12 +19,8 @@ services:
         value: Agg
       - key: ACFREEDOM_REGION
         value: eu
-      - key: DASHBOARD_USERNAME
-        value: aux
       - key: DASHBOARD_REFRESH_MINUTES
         value: "60"
-      - key: DASHBOARD_PASSWORD
-        sync: false
       - key: ACFREEDOM_USERNAME
         sync: false
       - key: ACFREEDOM_PASSWORD

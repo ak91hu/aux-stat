@@ -155,17 +155,18 @@ tartalmaz: heti összevetés, előrejelzés, időjárás-hatás, óránkénti r�
 aktivitási naptár, napi és havi adatok. Az adatokat magától kéri le az AUX
 felhőből (alapértelmezésben óránként, illetve megnyitáskor, ha régebbiek), a
 **Frissítés most** gomb pedig azonnali lekérést indít (legfeljebb 5 percenként).
-A napi adatsor CSV-ben letölthető. Az oldal jelszóval védett.
+A napi adatsor CSV-ben letölthető. A grafikonok nagy felbontásúak (2880 px széles),
+rájuk kattintva nagyított nézetben, onnan pedig teljes méretben nyílnak meg.
+Az oldal nyilvános, belépés nem kell; a keresők indexelését letiltja.
 
 Beállítás egyszer, a GitHub-secretek újragépelése nélkül:
 
 1. Rendernél: **Account Settings → API Keys → Create API Key**, és engedélyezd a
    Render GitHub-alkalmazásnak a repository elérését.
-2. A repository Secrets fülén vedd fel a `RENDER_API_KEY` (az előbbi kulcs) és a
-   `DASHBOARD_PASSWORD` (a dashboard jelszava) secretet.
+2. A repository Secrets fülén vedd fel a `RENDER_API_KEY` secretet (az előbbi kulcs).
 3. Indítsd el az **Actions → Render dashboard beállítása** workflow-t. Első futáskor
    létrehozza az `aux-stat-dashboard` szolgáltatást (Free, Frankfurt), és átadja neki
-   az `ACFREEDOM_*` secreteket, a dashboard jelszavát, valamint az ár- és
+   az `ACFREEDOM_*` secreteket, valamint az ár- és
    időjárás-változókat. Később futtatva frissíti ezeket, és újratelepít. A futás
    összegzése mutatja a dashboard címét.
 
@@ -178,20 +179,19 @@ Kézi beállítás a Render felületén, a `render.yaml` alapján:
 
 | Változó | Érték |
 | --- | --- |
-| DASHBOARD_PASSWORD | Az oldal jelszava (kötelező; nélküle az oldal nem mutat adatot). A felhasználónév `aux` (`DASHBOARD_USERNAME`). |
 | ACFREEDOM_USERNAME, ACFREEDOM_PASSWORD | Ugyanazok, mint a GitHub-secretek. |
 | ACFREEDOM_DEVICE | Több klímánál az eszköznév vagy endpointId, egyébként üresen hagyható. |
 | ENERGY_PRICE_HUF_PER_KWH, WEATHER_LATITUDE, WEATHER_LONGITUDE | Opcionális, ugyanúgy, mint a GitHub-változók. |
 
 3. A címe `https://aux-stat-dashboard.onrender.com` (foglalt név esetén a Render
-   által adott cím). A böngésző a felhasználónevet és a jelszót kéri.
+   által adott cím).
 
 A Free csomag 15 perc tétlenség után leállítja a szolgáltatást; ilyenkor az első
 megnyitás kb. egy percig ébreszti, majd 1–2 percig tölti le a teljes időszakot
-(addig egy önfrissülő „lekérés folyamatban” oldal látszik). Az adatok csak a
+(addig egy animált, önfrissülő betöltőképernyő látszik). Az adatok csak a
 memóriában és ideiglenes könyvtárban vannak, újraindításkor újra lekéri őket.
 Sikertelen lekérésnél a korábbi adatok maradnak. A `main` ágra küldött push
-után a Render automatikusan újratelepít. Helyben: `DASHBOARD_PASSWORD=... python dashboard.py`,
+után a Render automatikusan újratelepít. Helyben: `python dashboard.py`,
 majd http://localhost:8000/.
 
 ## Windowsos indítás

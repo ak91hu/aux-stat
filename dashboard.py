@@ -1,8 +1,7 @@
-"""Password-protected web dashboard of the AUX energy report, refreshed from the AUX cloud on a timer (Render web service)."""
+"""Public web dashboard of the AUX energy report, refreshed from the AUX cloud on a timer (Render web service)."""
 from __future__ import annotations
 
 import base64
-import hmac
 import os
 import shutil
 import subprocess
@@ -21,14 +20,27 @@ import send_energy_email as mail
 ROOT = Path(__file__).resolve().parent
 BANNER = "<!--dashboard-banner-->"
 MIN_MANUAL_GAP = 300  # seconds between "refresh now" requests, so the cloud account is not hammered
+IMAGE_DPI = 480  # 6-inch figures → 2880 px wide, sharp when zoomed in
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Robots-Tag": "noindex, nofollow",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
+# The report is an email layout; on the web it gets a wider column, larger pictures and the zoom lightbox.
+STYLE = """<style>
+body>table table[width="640"]{max-width:960px!important}
+.zoomable img{max-width:100%!important;cursor:zoom-in;border-radius:6px;transition:box-shadow .2s}
+.zoomable:hover img{box-shadow:0 0 0 3px #b9d0ec}
+.zoom{display:none;position:fixed;inset:0;z-index:10;overflow:auto;padding:52px 12px 16px;box-sizing:border-box;
+background:rgba(11,42,74,.94)}
+.zoom:target{display:block}
+.zoom img{display:block;margin:0 auto;width:100%;max-width:2880px;height:auto;background:#fff;border-radius:8px;cursor:zoom-in}
+.zoom-close{position:fixed;top:6px;right:18px;color:#fff;font:40px/1 Arial,sans-serif;text-decoration:none}
+.zoom-hint{margin:10px auto 0;max-width:960px;color:#c9d9ec;font:13px/1.5 Arial,sans-serif;text-align:center}
+</style>"""
 
 
 def data_uri(png):
@@ -48,13 +60,12 @@ def run_probe(output):
 class Dashboard:
     def __init__(self, environment, fetch=run_probe):
         self.price, self.location = mail.report_settings(environment)
-        self.username = environment.get("DASHBOARD_USERNAME") or "aux"
-        self.password = environment.get("DASHBOARD_PASSWORD") or ""
         self.interval = max(15, int(environment.get("DASHBOARD_REFRESH_MINUTES") or 60)) * 60
         self.fetch = fetch
         self.workdir = Path(tempfile.mkdtemp(prefix="aux-dashboard-"))
         self.lock = threading.Lock()
         self.page = self.csv = self.updated = None
+        self.images = {}
         self.attempted = None  # monotonic time of the last fetch; None until the first one
         self.refreshing = False
         self.failed = self.good = False
@@ -78,12 +89,12 @@ class Dashboard:
             self.refreshing, self.attempted = True, time.monotonic()
         try:
             code = self.fetch(output)
-            page, csv_bytes = self.render(output, "success" if code in (0, 2) else "failure")
+            page, csv_bytes, images = self.render(output, "success" if code in (0, 2) else "failure")
             with self.lock:
                 self.failed = code not in (0, 2)
                 # A failed fetch never replaces data that was fetched successfully earlier.
                 if not self.failed or not self.good:
-                    self.page, self.csv, self.good = page, csv_bytes, not self.failed
+                    self.page, self.csv, self.images, self.good = page, csv_bytes, images, not self.failed
                     self.updated = datetime.now(ZoneInfo("Europe/Budapest"))
         except Exception as exc:  # keep serving the last good page; the next timer tick retries
             print(f"Dashboard frissítési hiba: {type(exc).__name__}", file=sys.stderr)
@@ -98,12 +109,14 @@ class Dashboard:
 
     def render(self, output, status):
         rows, summary, csv_path, total, stats, generated_at = mail.load_report(output, self.location)
-        images = {"logo": data_uri((ROOT / "assets" / "aux-logo.png").read_bytes())}
-        images.update({key: data_uri(mail.RENDERERS[key][0](stats)) for key in mail.report_images(stats)})
-        page = mail.html_report(stats, total, self.price, images, status, "dashboard", generated_at,
-                                banner=BANNER, attachment=False)
-        page = page.replace("<head>", "<head><title>AUX Aura energia</title>", 1)
-        return page, csv_path.read_bytes() if csv_path and csv_path.exists() else None
+        images = {key: mail.RENDERERS[key][0](stats, IMAGE_DPI) for key in mail.report_images(stats)}
+        version = time.time_ns()
+        sources = {"logo": data_uri((ROOT / "assets" / "aux-logo.png").read_bytes()),
+                   **{key: f"/img/{key}.png?v={version}" for key in images}}
+        page = mail.html_report(stats, total, self.price, sources, status, "dashboard", generated_at,
+                                banner=BANNER, attachment=False, zoom=True)
+        page = page.replace("<head>", "<head><title>AUX Aura energia</title>", 1).replace("</head>", STYLE + "</head>", 1)
+        return page, csv_path.read_bytes() if csv_path and csv_path.exists() else None, images
 
     def banner(self):
         next_at = "" if self.refreshing else f" · következő automatikus frissítés kb. {self.interval // 60} percen belül"
@@ -113,22 +126,12 @@ class Dashboard:
                  if self.failed else "")
         link = "color:#004d9f;font-weight:bold;"
         csv_link = f'<a href="/energy_daily.csv" style="{link}">Napi adatok CSV-ben</a> · ' if self.csv else ""
-        return (f'<div style="max-width:640px;margin:16px auto 0;padding:10px 14px;background:#ffffff;border-radius:10px;'
+        return (f'<div style="max-width:960px;margin:16px auto 0;padding:10px 14px;background:#ffffff;border-radius:10px;'
                 f'font-size:13px;line-height:1.6;color:#1e293b;">Adatok lekérve: <b>{self.updated:%Y. %m. %d. %H:%M}</b>'
                 f'{next_at}<br>{csv_link}<form method="post" action="/refresh" style="display:inline;margin:0;">'
                 f'<button type="submit" style="border:0;background:none;padding:0;font:inherit;cursor:pointer;{link}">'
                 f'Frissítés most</button></form>'
                 + (f'<br><span style="color:#a32929;">{escape(state)}</span>' if state else "") + "</div>")
-
-    def authorized(self, header):
-        if not header or not header.startswith("Basic "):
-            return False
-        try:
-            username, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
-        except ValueError:
-            return False
-        return (hmac.compare_digest(username.encode(), self.username.encode())
-                & hmac.compare_digest(password.encode(), self.password.encode()))
 
     def watch(self):
         while True:
@@ -137,11 +140,29 @@ class Dashboard:
             time.sleep(60)
 
 
-LOADING = ('<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta http-equiv="refresh" content="15">'
-           '<meta name="viewport" content="width=device-width, initial-scale=1"><title>AUX Aura energia</title></head>'
-           '<body style="font-family:Arial,sans-serif;background:#eef2f7;color:#0b2a4a;padding:40px 16px;text-align:center;">'
-           '<h1 style="font-size:20px;">Az adatok lekérése folyamatban</h1>'
-           '<p>Az AUX felhőből a teljes időszak letöltése 1–2 percig tart. Az oldal magától frissül.</p></body></html>')
+# Bars of a little consumption chart rise and fall in turn while the cloud download runs.
+LOADING = """<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>AUX Aura energia · betöltés</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b2a4a;
+font-family:Arial,Helvetica,sans-serif;color:#fff;text-align:center}
+.card{padding:32px 20px;max-width:420px}
+.chart{display:flex;align-items:flex-end;justify-content:center;gap:8px;height:120px;margin:0 auto 28px}
+.chart span{width:18px;height:100%;border-radius:5px 5px 2px 2px;background:linear-gradient(#78a5db,#004d9f);
+transform-origin:bottom;animation:grow 1.4s ease-in-out infinite}
+.chart span:nth-child(2){animation-delay:.1s}.chart span:nth-child(3){animation-delay:.2s}
+.chart span:nth-child(4){animation-delay:.3s}.chart span:nth-child(5){animation-delay:.4s}
+.chart span:nth-child(6){animation-delay:.5s}.chart span:nth-child(7){animation-delay:.6s}
+@keyframes grow{0%,100%{transform:scaleY(.15);opacity:.55}50%{transform:scaleY(1);opacity:1}}
+.track{height:6px;margin:22px auto 0;width:220px;border-radius:3px;background:#1d4470;overflow:hidden}
+.track i{display:block;height:100%;width:40%;border-radius:3px;background:#b9d0ec;animation:slide 1.6s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+h1{margin:0 0 10px;font-size:22px}p{margin:0;color:#c9d9ec;font-size:14px;line-height:1.6}
+@media (prefers-reduced-motion:reduce){.chart span,.track i{animation:none}}
+</style></head><body><div class="card" role="status">
+<div class="chart" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+<h1>Adatok letöltése folyamatban…</h1>
+<p>A klíma teljes fogyasztási adatsorát töltjük le az AUX felhőből. Ez 1–2 percig tart; az oldal magától frissül.</p>
+<div class="track" aria-hidden="true"><i></i></div></div></body></html>"""
 
 
 def handler_for(dashboard):
@@ -157,22 +178,10 @@ def handler_for(dashboard):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def guard(self):
-            if not dashboard.password:
-                self.send(503, "A DASHBOARD_PASSWORD környezeti változó nincs beállítva.", "text/plain; charset=utf-8")
-                return False
-            if not dashboard.authorized(self.headers.get("Authorization")):
-                self.send(401, "Bejelentkezés szükséges.", "text/plain; charset=utf-8",
-                          {"WWW-Authenticate": 'Basic realm="AUX Aura energia", charset="UTF-8"'})
-                return False
-            return True
-
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/healthz":
                 return self.send(200, "ok", "text/plain; charset=utf-8")
-            if not self.guard():
-                return
             if path == "/":
                 if dashboard.stale():
                     dashboard.start_refresh()
@@ -182,6 +191,10 @@ def handler_for(dashboard):
             if path == "/energy_daily.csv" and dashboard.csv:
                 return self.send(200, dashboard.csv, "text/csv; charset=utf-8",
                                  {"Content-Disposition": 'attachment; filename="energy_daily.csv"'})
+            if path.startswith("/img/") and path.endswith(".png"):
+                image = dashboard.images.get(path[5:-4])
+                if image:
+                    return self.send(200, image, "image/png")
             self.send(404, "Nem található.", "text/plain; charset=utf-8")
 
         do_HEAD = do_GET
@@ -189,21 +202,17 @@ def handler_for(dashboard):
         def do_POST(self):
             if self.path != "/refresh":
                 return self.send(404, "Nem található.", "text/plain; charset=utf-8")
-            if not self.guard():
-                return
             dashboard.start_refresh(manual=True)
             self.send(303, "", headers={"Location": "/"})
 
         def log_message(self, format, *args):
-            pass  # request lines would land in the hosting provider's logs; nothing there is needed
+            pass  # request lines are not needed in the hosting provider's logs
 
     return Handler
 
 
 def main():
     dashboard = Dashboard(os.environ)
-    if not dashboard.password:
-        print("Figyelem: DASHBOARD_PASSWORD nincs beállítva; az oldal nem jelenít meg adatot.", file=sys.stderr)
     threading.Thread(target=dashboard.watch, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT") or 8000)), handler_for(dashboard))
     print(f"Dashboard: http://0.0.0.0:{server.server_port}/")
