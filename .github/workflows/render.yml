@@ -1,0 +1,92 @@
+name: Render dashboard beállítása
+
+# Creates the Render web service on the first run, then copies the repository's secrets and
+# variables into its environment and deploys it. Secrets cannot be read back from GitHub,
+# so this workflow is the only way to hand them to Render without retyping them.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-dashboard
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Szolgáltatás létrehozása vagy frissítése
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Render-szolgáltatás és környezeti változók
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          ACFREEDOM_USERNAME: ${{ secrets.ACFREEDOM_USERNAME }}
+          ACFREEDOM_PASSWORD: ${{ secrets.ACFREEDOM_PASSWORD }}
+          ACFREEDOM_DEVICE: ${{ vars.ACFREEDOM_DEVICE }}
+          ACFREEDOM_REGION: ${{ vars.ACFREEDOM_REGION || 'eu' }}
+          ENERGY_PRICE_HUF_PER_KWH: ${{ vars.ENERGY_PRICE_HUF_PER_KWH }}
+          WEATHER_LATITUDE: ${{ vars.WEATHER_LATITUDE }}
+          WEATHER_LONGITUDE: ${{ vars.WEATHER_LONGITUDE }}
+          REPO_URL: https://github.com/${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SERVICE_NAME: aux-stat-dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in RENDER_API_KEY DASHBOARD_PASSWORD ACFREEDOM_USERNAME ACFREEDOM_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Hiányzó secret: $name. Lásd a README Online dashboard részét."
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+          # Prints only Render's error message, never a request or response body with values in it.
+          api() {
+            local method=$1 path=$2 body=${3:-} response code
+            response=$(curl -sS -X "$method" "https://api.render.com/v1$path" \
+              -H "Authorization: Bearer $RENDER_API_KEY" -H "Accept: application/json" \
+              -H "Content-Type: application/json" ${body:+--data-binary @-} -w $'\n%{http_code}' <<<"$body")
+            code=${response##*$'\n'}
+            response=${response%$'\n'*}
+            if [ "$code" -ge 300 ]; then
+              echo "::error::Render API $method $path: HTTP $code $(jq -r '.message? // empty' <<<"$response" 2>/dev/null)"
+              exit 1
+            fi
+            printf '%s' "$response"
+          }
+
+          export ENV_VARS
+          ENV_VARS=$(jq -cn '
+            [{key: "PYTHONUNBUFFERED", value: "1"}, {key: "PYTHONUTF8", value: "1"}, {key: "MPLBACKEND", value: "Agg"},
+             {key: "DASHBOARD_USERNAME", value: "aux"}, {key: "DASHBOARD_REFRESH_MINUTES", value: "60"}]
+            + (["DASHBOARD_PASSWORD", "ACFREEDOM_USERNAME", "ACFREEDOM_PASSWORD", "ACFREEDOM_DEVICE", "ACFREEDOM_REGION",
+                "ENERGY_PRICE_HUF_PER_KWH", "WEATHER_LATITUDE", "WEATHER_LONGITUDE"]
+               | map(select((env[.] // "") != "") | {key: ., value: env[.]}))')
+
+          service=$(api GET "/services?name=$SERVICE_NAME&limit=20" | jq -r --arg name "$SERVICE_NAME" \
+            '[.[].service | select(.name == $name)][0].id // empty')
+          if [ -z "$service" ]; then
+            owner=$(api GET "/owners?limit=20" | jq -r '.[0].owner.id // empty')
+            [ -n "$owner" ] || { echo "::error::A Render API-kulcshoz nem tartozik workspace."; exit 1; }
+            export OWNER=$owner
+            created=$(api POST /services "$(jq -cn '{
+              type: "web_service", name: env.SERVICE_NAME, ownerId: env.OWNER, repo: env.REPO_URL,
+              branch: env.BRANCH, autoDeploy: "yes", envVars: (env.ENV_VARS | fromjson),
+              serviceDetails: {runtime: "python", plan: "free", region: "frankfurt", healthCheckPath: "/healthz",
+                envSpecificDetails: {buildCommand: "pip install -r requirements.txt -r requirements-email.txt",
+                                     startCommand: "python dashboard.py"}}}')")
+            service=$(jq -r '.service.id' <<<"$created")
+            echo "Render-szolgáltatás létrehozva; az első telepítés elindult."
+          else
+            api PUT "/services/$service/env-vars" "$ENV_VARS" >/dev/null
+            api POST "/services/$service/deploys" '{"clearCache": "do_not_clear"}' >/dev/null
+            echo "Környezeti változók frissítve; új telepítés elindult."
+          fi
+          url=$(api GET "/services/$service" | jq -r '.serviceDetails.url // empty')
+          echo "Dashboard: ${url:-a Render felületén látható cím}"
+          echo "### Dashboard: ${url:-a Render felületén látható cím}" >> "$GITHUB_STEP_SUMMARY"

@@ -157,7 +157,19 @@ felhőből (alapértelmezésben óránként, illetve megnyitáskor, ha régebbie
 **Frissítés most** gomb pedig azonnali lekérést indít (legfeljebb 5 percenként).
 A napi adatsor CSV-ben letölthető. Az oldal jelszóval védett.
 
-Beállítás egyszer:
+Beállítás egyszer, a GitHub-secretek újragépelése nélkül:
+
+1. Rendernél: **Account Settings → API Keys → Create API Key**, és engedélyezd a
+   Render GitHub-alkalmazásnak a repository elérését.
+2. A repository Secrets fülén vedd fel a `RENDER_API_KEY` (az előbbi kulcs) és a
+   `DASHBOARD_PASSWORD` (a dashboard jelszava) secretet.
+3. Indítsd el az **Actions → Render dashboard beállítása** workflow-t. Első futáskor
+   létrehozza az `aux-stat-dashboard` szolgáltatást (Free, Frankfurt), és átadja neki
+   az `ACFREEDOM_*` secreteket, a dashboard jelszavát, valamint az ár- és
+   időjárás-változókat. Később futtatva frissíti ezeket, és újratelepít. A futás
+   összegzése mutatja a dashboard címét.
+
+Kézi beállítás a Render felületén, a `render.yaml` alapján:
 
 1. [Render](https://dashboard.render.com/) → **New → Blueprint**, kapcsold össze
    a GitHub-fiókot, és válaszd ezt a repositoryt. A `render.yaml` egy ingyenes
