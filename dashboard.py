@@ -55,16 +55,17 @@ class Dashboard:
         self.workdir = Path(tempfile.mkdtemp(prefix="aux-dashboard-"))
         self.lock = threading.Lock()
         self.page = self.csv = self.updated = None
-        self.attempted = 0.0
+        self.attempted = None  # monotonic time of the last fetch; None until the first one
         self.refreshing = False
         self.failed = self.good = False
 
     def stale(self):
-        return time.monotonic() - self.attempted >= self.interval
+        return self.attempted is None or time.monotonic() - self.attempted >= self.interval
 
     def start_refresh(self, manual=False):
         with self.lock:
-            if self.refreshing or (manual and time.monotonic() - self.attempted < MIN_MANUAL_GAP):
+            if self.refreshing or (manual and self.attempted is not None
+                                   and time.monotonic() - self.attempted < MIN_MANUAL_GAP):
                 return False
             self.refreshing = True
             self.attempted = time.monotonic()
