@@ -285,6 +285,35 @@ class RunTests(unittest.TestCase):
         self.assertTrue(summary["stopped_early"])
         client.request.assert_called_once()
 
+    def test_hourly_profile_for_recent_closed_days(self):
+        month = json.loads((Path(__file__).parent / "fixtures/aux_month_2026_09.json").read_text())
+        partial = {"status": 0, "msg": "ok", "table": [{"values": [
+            {"occurtime": "2026-10-01_09:00:00", "tenelec": 0.5}]}]}
+        hours = {"status": 0, "msg": "ok", "table": [{"values": [
+            {"occurtime": "2026-09-30_07:00:00", "tenelec": 0.25}, {"occurtime": "2026-09-30_18:00:00", "tenelec": 0.875}]}]}
+        client = Mock(userid="user", loginsession="session", secrets=[])
+        client.request.side_effect = [month, partial, hours]
+        summary = {"queries": [], "local_timezone": "Europe/Budapest"}
+        with tempfile.TemporaryDirectory() as temp, patch.object(p.time, "sleep"), \
+                patch.object(p, "datetime", wraps=datetime) as clock, contextlib.redirect_stdout(io.StringIO()):
+            clock.now.return_value = datetime(2026, 10, 1, 12, tzinfo=ZoneInfo("Europe/Budapest"))
+            output = Path(temp)
+            p.daily_history(client, {"endpointId": "dev", "familyId": "family"},
+                            "2026-09-16", "2026-10-01", output, summary, hourly_days=1)
+            with (output / "energy_hourly.csv").open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream, delimiter=";"))
+            with (output / "energy_daily.csv").open(encoding="utf-8-sig", newline="") as stream:
+                daily = list(csv.DictReader(stream, delimiter=";"))
+        self.assertEqual(client.request.call_count, 3)
+        self.assertEqual(client.request.call_args[0][1]["device"][0]["start"], "2026-09-30_00:00:00")
+        self.assertEqual(len(rows), 24)
+        self.assertEqual({row["date"] for row in rows}, {"2026-09-30"})
+        self.assertEqual({int(row["hour"]): row["consumption_kwh"] for row in rows if row["consumption_kwh"]},
+                         {7: "0.25", 18: "0.875"})
+        self.assertEqual(summary["hourly"], {"csv": "energy_hourly.csv", "days": 1})
+        self.assertEqual(daily[-2]["source"], "month_report")
+        self.assertEqual(daily[-1]["status"], "partial")
+
     def test_email_entered_at_first_prompt_logs_in(self):
         session = Mock()
         session.post.side_effect = self.bootstrap()

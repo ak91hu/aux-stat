@@ -51,30 +51,57 @@ https://www.brevo.com/products/transactional-email/
 | SMTP_HOST | smtp-relay.brevo.com |
 | SMTP_PORT | 587 (STARTTLS, alapértelmezés); vagy 465 (TLS) |
 
-Más hitelesített SMTP-szolgáltatóval is működik. Az e-mail tartalmazza az ismert
-fogyasztás összegét, a napi bontást, a részleges és hiányzó napok jelölését,
-a csatolt energy_daily.csv fájlt. Az e-mail nem tartalmaz letöltési vagy workflow-linket.
-A tárgy formátuma: `AUX Aura energiariport • YYYY-MM-DD HH:MM:SS CET/CEST • összesen: X,XX kWh`.
-Az összeg mindig a telepítés napjától (2026-09-16) a mai napig elérhető teljes
-fogyasztás, a mai részleges adattal együtt. Mérési adat nélkül „összesen: ismeretlen” szerepel.
-Az e-mail HTML formátumú, beágyazott AUX logóval és PNG oszlopdiagrammal.
-Külön blokkokban látható az összeg, a napi átlag és medián, a minimum és maximum
-a dátumukkal, az utolsó 7 lezárt nap és az aktuális hónap ismert fogyasztása,
-a heti változás, az adatlefedettség, a lezárt/részleges/hiányzó napok száma,
-valamint a fogyasztásos és nulla fogyasztású lezárt napok száma.
-Az átlag, a medián, a minimum és a maximum csak a jelentett, nem részleges napokból készül.
-A 7 napos összeg a generálás napját megelőző 7 naptári napra vonatkozik;
-a havi összeg az aktuális hónap adatait tartalmazza, a mai részleges nappal együtt.
-A heti trend külön, kiemelt blokkban jelzi a növekedést, csökkenést vagy változatlanságot,
-a százalékos és kWh-eltérést, mindkét hét összegét és pontos dátumtartományát.
-Összehasonlítás csak két teljesen mért hétből készül. Nulla előző heti összegnél
-a kWh-eltérés látható, százalék nem számítható. A hiányos heti/havi összeg nem teljes időszaki fogyasztás.
-A grafikon a legutóbbi 31 napot mutatja (kék: jelentett, narancssárga: részleges,
-szürke kereszt: hiányzó adat). A HTML-táblázat a legutóbbi 14 napot mutatja,
-a legfrissebb nappal kezdve; a CSV és a szöveges levél a teljes időszakot tartalmazza.
-A kép magában a levélben utazik, nincs külső képkiszolgáló; képek tiltásakor
-is olvasható a táblázat. Szöveges levelezőhöz külön plain text változat készül.
-A grafikonhoz a workflow telepíti a `requirements-email.txt` függőségeit.
+5. Opcionálisan a **Variables** fülön:
+
+| Variable | Érték |
+| --- | --- |
+| ENERGY_PRICE_HUF_PER_KWH | Saját bruttó áramár Ft/kWh-ban, például `36,2` (területi A1 ár a számláról) vagy a külön mért H-tarifa ára. Üresen a riport 36 Ft/kWh rezsicsökkentett és 70,10 Ft/kWh keret feletti árral is becsül. |
+| WEATHER_LATITUDE | A település közelítő szélessége, például `47.50` |
+| WEATHER_LONGITUDE | A település közelítő hosszúsága, például `19.04` |
+
+A koordináták megadásakor a levélküldő lépés az [Open-Meteo](https://open-meteo.com/)
+ingyenes, kulcs nélküli szolgáltatásától egy kérésben kéri le az utolsó 91 nap
+napi hőmérsékletét és a következő 7 nap előrejelzését; ehhez a koordináták a
+szolgáltatóhoz kerülnek. Elég a település, pontos cím nem kell. Ha a szolgáltatás
+nem érhető el, a riport hőmérséklet, időjárás-igazítás és előrejelzés nélkül készül.
+
+Más hitelesített SMTP-szolgáltatóval is működik. Az e-mail nem tartalmaz letöltési
+vagy workflow-linket; a csatolt energy_daily.csv a teljes napi adatsort tartalmazza.
+A tárgy formátuma: `AUX Aura energiariport • nov. 15–21.: 32,50 kWh (↓ 9,25%) • összesen: 190,44 kWh`.
+Az első rész az utolsó 7 lezárt nap fogyasztása és változása az előző héthez képest
+(csak két teljesen mért hétnél). Az „összesen” a telepítés napjától (2026-09-16)
+ismert teljes fogyasztás, a mai részleges adattal együtt; mérési adat nélkül
+„összesen: ismeretlen” szerepel.
+
+A HTML e-mail beágyazott AUX logóval, PNG grafikonokkal és képek nélkül is olvasható
+HTML-sávokkal készül:
+
+- fejléc az utolsó 7 lezárt nap kWh- és Ft-értékével, apró betűvel a számolt árral,
+  a bekapcsolt napok és órák számával, a heti változással és a telepítés óta ismert összeggel;
+- heti összehasonlítás sávdiagrammal; hőmérsékleti adatnál a heti változás
+  időjárási és használati részre bontva (előző hét → időjárás → használat →
+  utolsó hét), és az adott hét időjárásában szokásos tartomány a klíma saját
+  energiaszignatúrájából (ASHRAE Guideline 14 töréspontos regresszió);
+- hőmérsékleti adatnál a következő 7 nap kWh- és Ft-előrejelzése HTML-sávokkal,
+  valamint „Mennyit számít az időjárás?”: hány fok alatt fűt (felett hűt), egy
+  fok hány kWh-t és forintot jelent, és heti oszlopdiagram a tényleges és az
+  ilyen időben szokásos fogyasztásról;
+- „Mikor volt bekapcsolva a klíma?”: GitHub-stílusú óra × nap rács az utolsó 14 lezárt
+  napról, napi üzemórával (a workflow `--hourly-days 14` kapcsolóval kéri);
+- aktivitási naptár a GitHub activity graph mintájára az elmúlt 52 hét napi fogyasztásáról;
+- napi grafikon az utolsó 31 napról: oszlopok, 7 napos mozgóátlag, 30 napos átlag,
+  hőmérsékletnél külön hőmérsékleti panel;
+- az utolsó 30 nap átlaga, mediánja, legnagyobb és legkisebb nem nulla napja;
+- az aktuális hónap az előző hónap azonos napjaihoz mérve, az előző hónap összege és havi sávok kWh/nap értékkel;
+- a legutóbbi 14 nap táblázata a bekapcsolt időszakokkal, a hiányzó napok dátumai
+  (ha vannak), és csak az előforduló adatállapotok magyarázata.
+
+Minden adatjelölés egy kék színskálát használ. A mai, még tartó nap kimarad a
+számításokból. A Ft-becslés bruttó lakossági áron számol (MVM Next, 2026. november;
+a 2523 kWh/év keretet a szolgáltató naparányosan, napi 6,91 kWh-val számolja),
+a havi alapdíjat nem tartalmazza. A kép magában
+a levélben utazik, nincs külső képkiszolgáló. Szöveges levelezőhöz külön plain text
+változat készül. A grafikonhoz a workflow telepíti a `requirements-email.txt` függőségeit.
 Sikertelen lekérésnél is megpróbál állapotjelentést küldeni; hiányzó mérésre
 nem ír 0 kWh-t. Sikertelen levélküldés hibássá teszi a jobot, az addig feltöltött
 artifactok elérhetők maradnak. A **Csak tesztek** mód nem küld levelet.
@@ -95,7 +122,8 @@ A START.bat továbbra is a helyi lekérdezést indítja, e-mailt nem küld autom
 5. A futás oldalán az **Artifacts → aux-energy-...** csomagot töltsd le.
 
 A csomagban a futási dátummal jelölt könyvtárban az **energy_daily.csv**
-tartalmazza a napi fogyasztást kWh-ban. A mai nap `partial`, a hiányzó mérés
+tartalmazza a napi fogyasztást kWh-ban, az **energy_hourly.csv** az utolsó 14 lezárt
+nap óránkénti értékeit. A mai nap `partial`, a hiányzó mérés
 üres mező; nem automatikusan nulla. Az összeg a futás naplójában és a
 **summary.json** fájlban is szerepel. A kitakart nyers válaszok a `raw/` mappában
 találhatók. Az artifact 7 napig érhető el a privát repo jogosult felhasználóinak.
@@ -110,7 +138,7 @@ címére. A 00:00 az adott nap kezdete. Az időzóna kezeli a téli és nyári i
 függően az indítás késhet néhány percet.
 
 Az automatikus futás 2026-09-16-tól a futás napjáig kérdez; a futás napja
-még részleges lehet, éjfélkor rendszerint még nincs lezárt órája. Ugyanazokat a secreteket használja, mint a kézi indítás.
+még részleges lehet, éjfélkor rendszerint még nincs lezárt órája; a riport ezt a napot kihagyja a számításokból. Ugyanazokat a secreteket használja, mint a kézi indítás.
 A kézi indítás megmarad; a push nem indít felhőlekérdezést.
 Az első technikai próba a **Csak tesztek** opcióval secret nélkül is futtatható.
 
@@ -118,6 +146,13 @@ Az első technikai próba a **Csak tesztek** opcióval secret nélkül is futtat
 
 [GitHub: Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions),
 [artifactok](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/storing-and-sharing-data-from-a-workflow).
+
+## Online dashboard
+
+A friss adatok bármikor böngészőben is megnézhetők a Renderen futó, jelszóval
+védett dashboardon; beállítása a [README.md](README.md#online-dashboard-render)
+**Online dashboard (Render)** részében található. A Render a belépési adatokat
+saját környezeti változóiban tárolja; a GitHub-secreteket nem látja.
 
 ## Automatikus CI és indulás előtti ellenőrzés
 

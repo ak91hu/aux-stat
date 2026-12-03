@@ -447,7 +447,7 @@ def probe(client, device, selected_date, output, summary, view="all", prefix="")
     return points
 
 
-def daily_history(client, device, start, end, output, summary):
+def daily_history(client, device, start, end, output, summary, hourly_days=0):
     """Fetch calendar months, then individual missing days and today's partial data."""
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     today = datetime.now(ZoneInfo(summary.get("local_timezone", "Europe/Budapest"))).date()
@@ -464,6 +464,7 @@ def daily_history(client, device, start, end, output, summary):
     summary.update(start_local=start, end_local=end, view="daily",
                    date_handling="local calendar strings; no timezone shift")
     points = []
+    hourly = {}
     try:
         months = sorted({(day.year, day.month) for day in rows if day < today})
         for year, month in months:
@@ -490,6 +491,8 @@ def daily_history(client, device, start, end, output, summary):
             batch = probe(client, device, day.isoformat(), output, summary, "day", f"{day}_")
             points.extend(batch)
             entry = summary["queries"][-1]
+            if batch and day < today:
+                hourly[day] = batch
             if batch:
                 total = sum((Decimal(str(point["value"])) for point in batch), Decimal(0))
                 row.update(consumption_kwh=str(total),
@@ -498,12 +501,27 @@ def daily_history(client, device, start, end, output, summary):
                 row.update(status="query_error", source="day_report")
             else:
                 row.update(status="no_data", source="day_report")
+        # Hourly profile of recent days for the email heatmap; monthly totals stay the daily source.
+        for day, row in rows.items():
+            if summary.get("stopped_early"):
+                break
+            if today - timedelta(days=hourly_days) <= day < today and day not in hourly and row["status"] == "reported":
+                hourly[day] = probe(client, device, day.isoformat(), output, summary, "day", f"{day}_")
         return points
     finally:
         with (output / "energy_daily.csv").open("w", newline="", encoding="utf-8-sig") as stream:
             writer = csv.DictWriter(stream, fieldnames=["date", "consumption_kwh", "status", "source", "partial"], delimiter=";")
             writer.writeheader()
             writer.writerows(rows.values())
+        hourly = {day: batch for day, batch in sorted(hourly.items()) if batch}
+        if hourly:
+            with (output / "energy_hourly.csv").open("w", newline="", encoding="utf-8-sig") as stream:
+                writer = csv.writer(stream, delimiter=";")
+                writer.writerow(["date", "hour", "consumption_kwh"])
+                for day, batch in hourly.items():
+                    values = {point["bucket"]: str(Decimal(str(point["value"]))) for point in batch}
+                    writer.writerows([day.isoformat(), hour, values.get(hour, "")] for hour in range(24))
+            summary["hourly"] = {"csv": "energy_hourly.csv", "days": len(hourly)}
         known = [row for row in rows.values() if row["consumption_kwh"] != ""]
         total = sum((Decimal(row["consumption_kwh"]) for row in known), Decimal(0))
         summary["daily"] = {"csv": "energy_daily.csv", "calendar_days": len(rows),
@@ -549,6 +567,8 @@ def main(argv=None):
     parser.add_argument("--list-only", action="store_true", help="Csak belépés és eszközlista")
     parser.add_argument("--view", choices=("daily", "all", "year", "month", "day"), default="daily")
     parser.add_argument("--legacy-probe", action="store_true", help="Régi kísérleti BroadLink lekérdezések")
+    parser.add_argument("--hourly-days", type=int, default=0,
+                        help="Napi bontásnál az utolsó N lezárt nap óránkénti adatai (energy_hourly.csv)")
     args = parser.parse_args(argv)
     if args.start and args.end:
         interval(args.start, args.end, args.timezone, args.server_timezone)
@@ -626,7 +646,7 @@ def main(argv=None):
             start = args.start or INSTALLATION_DATE
             end = args.end or default_end
             print(f"Automatikus időszak: {start} → {end} (napi bontás).")
-            points = daily_history(client, device, start, end, output, summary)
+            points = daily_history(client, device, start, end, output, summary, args.hourly_days)
         else:
             end = args.end or default_end
             date.fromisoformat(end)

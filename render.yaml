@@ -1,0 +1,39 @@
+# Render Blueprint: password-protected web dashboard of the AUX energy report.
+# Render → New → Blueprint → this repository. Values marked sync: false are asked for once on creation.
+services:
+  - type: web
+    name: aux-stat-dashboard
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt -r requirements-email.txt
+    startCommand: python dashboard.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PYTHONUTF8
+        value: "1"
+      - key: MPLBACKEND
+        value: Agg
+      - key: ACFREEDOM_REGION
+        value: eu
+      - key: DASHBOARD_USERNAME
+        value: aux
+      - key: DASHBOARD_REFRESH_MINUTES
+        value: "60"
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: ACFREEDOM_USERNAME
+        sync: false
+      - key: ACFREEDOM_PASSWORD
+        sync: false
+      - key: ACFREEDOM_DEVICE
+        sync: false
+      - key: ENERGY_PRICE_HUF_PER_KWH
+        sync: false
+      - key: WEATHER_LATITUDE
+        sync: false
+      - key: WEATHER_LONGITUDE
+        sync: false

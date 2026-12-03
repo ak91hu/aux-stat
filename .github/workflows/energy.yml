@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          python acfreedom_energy_probe.py --non-interactive --output output
+          python acfreedom_energy_probe.py --non-interactive --hourly-days 14 --output output
           result=$?
           if [ "$result" -eq 2 ]; then
             echo "::warning::Nincs felismerhető mérési adat. Ez nem jelent 0 kWh fogyasztást; ellenőrizd a summary.json fájlt."
@@ -102,5 +102,7 @@ jobs:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           WORKFLOW_STATUS: ${{ job.status }}
-          WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ENERGY_PRICE_HUF_PER_KWH: ${{ vars.ENERGY_PRICE_HUF_PER_KWH }}
+          WEATHER_LATITUDE: ${{ vars.WEATHER_LATITUDE }}
+          WEATHER_LONGITUDE: ${{ vars.WEATHER_LONGITUDE }}
         run: python send_energy_email.py --output output
