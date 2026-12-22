@@ -1,5 +1,7 @@
+import base64
+import hashlib
 import http.client
-import io
+import json
 import re
 import shutil
 import threading
@@ -7,9 +9,8 @@ import unittest
 from datetime import date, timedelta
 from http.server import ThreadingHTTPServer
 
-from PIL import Image
-
 import dashboard
+import send_energy_email as mail
 from test_email import daily_rows, write_output
 
 
@@ -47,30 +48,47 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(response.getheader("WWW-Authenticate"))
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
-        self.assertNotIn("cid:", page)
         self.assertNotIn(dashboard.BANNER, page)
         self.assertIn("Adatok lekérve:", page)
-        self.assertIn("letölthető CSV", page)
-        self.assertNotIn("CSV-melléklet", page)
+        self.assertIn('href="/energy_daily.csv"', page)
         csv_response, csv_body = self.request("/energy_daily.csv")
         self.assertEqual(csv_response.status, 200)
         self.assertTrue(csv_body.decode("utf-8-sig").startswith("date;consumption_kwh"))
 
-    def test_pictures_are_high_resolution_and_open_in_a_zoom_view(self):
+    def test_charts_are_drawn_from_embedded_data_without_any_picture(self):
         self.board.refresh()
-        page = self.request("/")[1].decode("utf-8")
-        sources = sorted(set(re.findall(r'src="(/img/\w+\.png\?v=\d+)"', page)))
-        self.assertGreaterEqual(len(sources), 3)
-        for source in sources:
-            key = source.split("/")[2].split(".")[0]
-            self.assertIn(f'href="#zoom-{key}"', page)
-            self.assertIn(f'id="zoom-{key}"', page)
-            response, body = self.request(source)
-            self.assertEqual(response.status, 200)
-            self.assertEqual(response.getheader("Content-Type"), "image/png")
-            self.assertGreaterEqual(Image.open(io.BytesIO(body)).width, 2800)
-        self.assertIn(".zoom:target", page)
-        self.assertEqual(self.request("/img/missing.png")[0].status, 404)
+        response, body = self.request("/")
+        page = body.decode("utf-8")
+        self.assertNotRegex(page, r"<img|<canvas|data:image|\.png")
+        self.assertEqual(self.request("/img/chart.png")[0].status, 404)
+        for key in ("steps", "daily", "weekdays", "list", "hours", "profile", "months", "calendar"):
+            self.assertIn(f'data-chart="{key}"', page)
+            self.assertRegex(dashboard.SCRIPT, rf"\n    {key}: \{{")
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page)[1])
+        self.assertEqual(len(data["days"]), 40)
+        self.assertEqual(data["days"][-1], {"d": (date.today() - timedelta(days=1)).isoformat(), "v": 1, "s": "reported",
+                                            "t": None, "e": None})
+        self.assertEqual(data["hours"][0]["ranges"], "9:00–11:00")
+        script = re.search(r"</script><script>(.*?)</script>", page, re.S)[1]
+        digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+        policy = response.getheader("Content-Security-Policy")
+        self.assertIn(f"script-src 'sha256-{digest}'", policy)
+        self.assertNotIn("img-src", policy)
+
+    def test_missing_days_stay_unknown_and_break_the_running_total(self):
+        rows = daily_rows(date(2026, 10, 1), date(2026, 11, 20), "2")
+        rows[4] = {**rows[4], "consumption_kwh": "", "status": "no_data"}
+        data = dashboard.chart_data(mail.daily_statistics(rows, date(2026, 11, 21)), None)
+        self.assertEqual((data["days"][4]["v"], data["days"][4]["s"]), (None, "no_data"))
+        self.assertEqual((data["pace"]["current"][-1], data["pace"]["previous"], data["pace"]["projection"]), (40, [], 60))
+        rows[-1] = {**rows[-1], "consumption_kwh": "", "status": "no_data"}
+        self.assertIsNone(dashboard.chart_data(mail.daily_statistics(rows, date(2026, 11, 21)), None)["pace"])
+
+    def test_page_without_measurements_reports_unknown(self):
+        page = dashboard.page_html(mail.daily_statistics([], date(2026, 11, 21)), None, None)
+        self.assertNotIn("data-chart=", page.split("<script")[0])
+        self.assertIn("— <small>kWh", page)
+        self.assertNotIn("0,00", page.split("<script")[0])
 
     def test_first_visit_shows_animated_loading_page_and_starts_fetch(self):
         started = []

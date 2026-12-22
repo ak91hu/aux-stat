@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -9,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,31 +22,186 @@ import send_energy_email as mail
 ROOT = Path(__file__).resolve().parent
 BANNER = "<!--dashboard-banner-->"
 MIN_MANUAL_GAP = 300  # seconds between "refresh now" requests, so the cloud account is not hammered
-IMAGE_DPI = 480  # 6-inch figures → 2880 px wide, sharp when zoomed in
+STYLE = (ROOT / "assets" / "dashboard.css").read_text(encoding="utf-8")
+SCRIPT = (ROOT / "assets" / "dashboard.js").read_text(encoding="utf-8")
+SCRIPT_HASH = base64.b64encode(hashlib.sha256(SCRIPT.encode("utf-8")).digest()).decode("ascii")
+LOGO = (ROOT / "assets" / "aux-logo.svg").read_text(encoding="utf-8").replace("#004D9F", "currentColor") \
+    .replace("<svg ", '<svg class="logo" role="img" aria-label="AUX" ', 1)
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Robots-Tag": "noindex, nofollow",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+    "Content-Security-Policy": f"default-src 'none'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
-# The report is an email layout; on the web it gets a wider column, larger pictures and the zoom lightbox.
-STYLE = """<style>
-body>table table[width="640"]{max-width:960px!important}
-.zoomable img{max-width:100%!important;cursor:zoom-in;border-radius:6px;transition:box-shadow .2s}
-.zoomable:hover img{box-shadow:0 0 0 3px #b9d0ec}
-.zoom{display:none;position:fixed;inset:0;z-index:10;overflow:auto;padding:52px 12px 16px;box-sizing:border-box;
-background:rgba(11,42,74,.94)}
-.zoom:target{display:block}
-.zoom img{display:block;margin:0 auto;width:100%;max-width:2880px;height:auto;background:#fff;border-radius:8px;cursor:zoom-in}
-.zoom-close{position:fixed;top:6px;right:18px;color:#fff;font:40px/1 Arial,sans-serif;text-decoration:none}
-.zoom-hint{margin:10px auto 0;max-width:960px;color:#c9d9ec;font:13px/1.5 Arial,sans-serif;text-align:center}
-</style>"""
 
 
-def data_uri(png):
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+def number(value):
+    return None if value is None else round(float(value), 4)
+
+
+def chart_data(stats, price):
+    """Everything the page's script draws, as plain numbers; an unknown value is None, never 0."""
+    model, temperatures, reported = stats["signature"], stats["temperatures"], stats["reported"]
+    first, yesterday = stats["first_day"], stats["yesterday"]
+    days = []
+    for offset in range((yesterday - first).days + 1):
+        day = first + timedelta(days=offset)
+        temperature = temperatures.get(day)
+        days.append({"d": day.isoformat(), "v": number(stats["known"].get(day)), "s": stats["statuses"].get(day, "no_data"),
+                     "t": number(temperature),
+                     "e": number(mail.signature_kwh(model, temperature)) if model and temperature is not None else None})
+    colors = {mail.LEVELS[1]: "band", mail.LEVELS[2]: "soft", mail.LEVELS[3]: "mid", mail.BRAND: "accent"}
+    steps = []
+    for label, hint, start, end, _, color in mail.weekly_steps(stats):
+        kind = {"band": "range", "mid": "effect"}.get(colors[color], "total")
+        value = {mail.weather_cause: stats["weather_effect"], mail.usage_cause: stats["usage_effect"]} if kind == "effect" else {}
+        value = next((effect for cause, effect in value.items() if cause(stats) == label), end)
+        steps.append({"label": label, "hint": hint.split(";")[0], "brief": hint.split(" · ")[0] if kind == "total" else "",
+                      "start": number(start), "end": number(end), "value": number(value), "kind": kind, "color": colors[color]})
+    weeks = [{"d": day.isoformat(), "v": number(actual), "e": number(expected), "t": number(temperature), "next": False}
+             for day, actual, expected, temperature in stats["weather_weeks"]]
+    if weeks and stats["forecast"]:
+        average = sum(temperature for _, temperature, _ in stats["forecast"]) / len(stats["forecast"])
+        weeks.append({"d": stats["report_date"].isoformat(), "v": None, "e": number(stats["forecast_total"]),
+                      "t": number(average), "next": True})
+
+    def running_total(start, last):
+        totals, total = [], 0
+        for offset in range((last - start).days + 1):
+            total += reported.get(start + timedelta(days=offset), 0)
+            totals.append(number(total))
+        return totals
+
+    month_start, previous_end = yesterday.replace(day=1), stats["previous_month_last"]
+    previous_start = previous_end.replace(day=1)
+    return {
+        "price": float(price or mail.DISCOUNTED_PRICE), "days": days, "steps": steps, "weeks": weeks,
+        "margin": number(mail.Z80 * model["rmse"] * 7 ** 0.5) if model else None,
+        "model": {"base": model["base"], "heating": model["heating"], "cooling": model["cooling"],
+                  "heat": model["heat_point"] if model["heating"] else None,
+                  "cool": model["cool_point"] if model["cooling"] else None} if model else None,
+        "forecast": [{"d": day.isoformat(), "t": number(temperature), "v": number(value)}
+                     for day, temperature, value in stats["forecast"]],
+        "hours": [{"d": day.isoformat(), "h": [number(value) for value in hours] if (hours := stats["hours"].get(day)) else None,
+                   "ranges": mail.on_ranges(hours) if hours else ""} for day in stats["recent"]] if stats["hours"] else [],
+        "profile": [number(value) for value in stats["hour_profile"]],
+        "hourLimits": [float(limit) for limit in mail.HOUR_LIMITS], "dayLimits": [float(limit) for limit in mail.DAY_LIMITS],
+        "months": [{"m": f"{month['month']:%Y-%m}", "name": f"{month['month'].year}. {mail.MONTH_NAMES[month['month'].month - 1]}",
+                    "total": number(month["total"]), "average": number(month["average"]), "days": month["days"],
+                    "span": month["span"], "complete": month["complete"]} for month in stats["months"]],
+        # A month with a missing day has no running total: the line would look like savings.
+        "pace": {"name": mail.MONTH_NAMES[month_start.month - 1].capitalize(),
+                 "previousName": mail.MONTH_NAMES[previous_start.month - 1].capitalize(),
+                 "current": running_total(month_start, yesterday),
+                 "previous": running_total(previous_start, previous_end)
+                 if stats["previous_month_first"] == previous_start and stats["previous_month_days"] == previous_end.day else [],
+                 "projection": number(stats["projection"]),
+                 "length": ((month_start + timedelta(days=32)).replace(day=1) - month_start).days}
+        if stats["month_first"] == month_start and stats["monthly_days"] == stats["monthly_span"] else None,
+    }
+
+
+def chart_card(key, title, size="", lead="", note="", table=True):
+    tools = '<button type="button" data-act="table" aria-pressed="false">Táblázat</button>' if table else ""
+    return (f'<section class="card {size}" data-chart="{key}"><header><h3>{title}</h3><div class="tools">{tools}'
+            f'<button type="button" data-act="zoom">Nagyítás</button></div></header>'
+            + (f'<p class="lead">{lead}</p>' if lead else "")
+            + '<div class="legend"></div><div class="plot"></div>' + (f'<p class="note">{note}</p>' if note else "") + "</section>")
+
+
+def switch(label, name, options, chosen):
+    return (f'<div class="switch" role="group" aria-label="{label}">' + "".join(
+        f'<button type="button" data-{name}="{value}" aria-pressed="{"true" if value == chosen else "false"}">{text}</button>'
+        for value, text in options) + "</div>")
+
+
+def tile(title, value, unit, hint):
+    return f'<div class="tile"><span>{escape(title)}</span><strong>{value} <small>{unit}</small></strong><span>{escape(hint)}</span></div>'
+
+
+def page_html(stats, total, price):
+    """The dashboard page: numbers and texts are in the HTML, the charts are drawn as SVG by assets/dashboard.js."""
+    data, report_date, yesterday = chart_data(stats, price), stats["report_date"], stats["yesterday"]
+    tiles = mail.key_tiles(stats, price)
+    if stats["today_partial"]:
+        tiles.insert(0, ("Ma eddig", mail.display_number(stats["today_partial"]), "kWh",
+                         f"{mail.cost_text(stats['today_partial'], price)} · a nap még tart"))
+    if total is not None:
+        tiles.append(("Telepítés óta", mail.display_number(total, 1), "kWh",
+                      f"{mail.cost_text(total, price)} · {mail.hu_date(stats['first_day'], True)} óta"))
+    effects = "<br>".join(escape(line) for line in (mail.weather_effect_line(stats), mail.weather_verdict(stats)) if line)
+    hero = (f'<div class="hero"><b>Klíma energiafogyasztás</b><div>Utolsó 7 lezárt nap · '
+            f'{mail.hu_range(report_date - timedelta(days=7), yesterday)}</div>'
+            f'<div class="big">{mail.display_number(stats["weekly_total"])} <small>kWh</small></div>'
+            f'<div>{mail.cost_text(stats["weekly_total"], price, market=True)}</div>'
+            f'<div class="pill">{escape(mail.weekly_headline(stats))}</div><div>{effects}</div>'
+            f'<div class="fine">{escape(mail.price_note(price))}</div></div>')
+
+    groups = []
+    week = [chart_card("steps", "Heti összehasonlítás", lead=escape(mail.weekly_trend(stats)),
+                       note="<br>".join(escape(line) for line in mail.weather_lines(stats)))] if stats["known"] else []
+    if stats["forecast"]:
+        week.append(chart_card("forecast", "Előrejelzés · következő 7 nap", lead=escape(mail.forecast_summary(stats, price)),
+                               note=escape(mail.forecast_detail(stats))))
+    groups.append(("het", "Heti kép", "", week))
+    if stats["known"]:
+        options = [(30, "30 nap"), *([(90, "90 nap")] if len(data["days"]) > 30 else []), (0, "Teljes időszak")]
+        filters = f'<div class="filters">Időszak {switch("Időszak", "days", options, 30)}</div><div class="facts" id="facts"></div>'
+        groups.append(("napok", "Napi adatok", filters, [
+            chart_card("daily", "Napi fogyasztás", "full", note="Pont az alapvonalon: 0 kWh, nem ment a klíma. Kereszt: hiányzó adat."),
+            chart_card("weekdays", "A hét napjai", "narrow", note="Átlagos napi fogyasztás a választott időszakban."),
+            chart_card("list", "Napi lista", "wide", note="A fejlécre kattintva rendezhető.", table=False)]))
+    if stats["hours"]:
+        cards = [chart_card("hours", "Mikor volt bekapcsolva a klíma?", "wide", note="Az utolsó 14 lezárt nap óránként, a legfrissebb felül.")]
+        if any(stats["hour_profile"]):
+            cards.append(chart_card("profile", "Átlagos nap óránként", "narrow", lead=escape(mail.daypart_line(stats))))
+        groups.append(("hasznalat", "Használat", "", cards))
+    if data["weeks"]:
+        groups.append(("idojaras", "Időjárás", "", [
+            chart_card("weeks", "Heti fogyasztás az időjáráshoz mérve", "wide",
+                       note="Ha az oszlop teteje a sávban van, a hét szokásos volt; ha felette, a klíma többet ment, mint hasonló időben máskor."),
+            chart_card("scatter", "Hőmérséklet és fogyasztás", "narrow"),
+            '<section class="card full"><h3>Mennyit számít az időjárás?</h3><p class="lead">'
+            + "<br>".join(escape(line) for line in mail.signature_lines(stats, price)) + "</p></section>"]))
+    if stats["known"]:
+        current, previous, comparison = mail.month_labels(stats)
+        lead = (f"{current}: <b>{mail.display_number(stats['monthly_total'])} kWh</b> · {previous.lower()}: "
+                f"<b>{mail.display_number(stats['previous_month_total'])} kWh</b>")
+        cards = [chart_card("months", "Havi fogyasztás", lead=lead,
+                            note=("Az előző hónap azonos napjai: " if stats["month_comparable"] else "") + escape(comparison))]
+        if data["pace"]:
+            cards.append(chart_card("pace", "Hogy halad a hónap?", note="A hónap elejétől összeadott fogyasztás; "
+                                    "a szaggatott vonal az előrejelzésből becsült folytatás."))
+        records = "".join(f"<tr><td>{escape(label)}<small>{escape(hint)}</small></td><td>{value}</td></tr>"
+                          for label, value, hint in mail.record_rows(stats))
+        cards.append(chart_card("calendar", "Aktivitási naptár", "wide" if records else "full",
+                                note="Egy négyzet egy nap, oszloponként egy hét hétfőtől vasárnapig."))
+        if records:
+            cards.append('<section class="card narrow records"><header><h3>Rekordok a telepítés óta</h3></header>'
+                         f"<table><tbody>{records}</tbody></table></section>")
+        groups.append(("honapok", "Hónapok és rekordok", "", cards))
+    groups = [group for group in groups if group[3]]
+    quality = mail.missing_text(stats)
+    details = "".join(f"<details><summary>{escape(label)}</summary><p>{escape(text)}</p></details>"
+                      for label, text in mail.explanations(stats, price))
+    credit = " · Időjárási adat: Open-Meteo.com (CC BY 4.0)" if stats["temperatures"] else ""
+    nav = "".join(f'<a href="#{anchor}">{title}</a>' for anchor, title, _, _ in groups)
+    bar = (f'<div class="bar"><nav aria-label="Szakaszok">{nav}</nav>'
+           f'{switch("Diagramok egysége", "unit", (("kwh", "kWh"), ("ft", "Ft")), "kwh")}</div>') if groups else ""
+    sections = "".join(f'<h2 id="{anchor}">{title}</h2>{before}<div class="grid">{"".join(cards)}</div>'
+                       for anchor, title, before, cards in groups)
+    embedded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
+    return f"""<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AUX Aura energia</title><style>{STYLE}</style></head><body><div class="wrap">{BANNER}
+<main><div class="overview">{hero}<div class="tiles">{"".join(tile(*content) for content in tiles)}</div></div>
+<noscript><p class="state">A diagramokhoz engedélyezd a JavaScriptet; a számok és a CSV anélkül is elérhetők.</p></noscript>
+{bar}{sections}
+<h2>Hogyan olvasd az adatokat?</h2><section class="card">{f"<p>{quality}</p>" if quality else ""}{details}</section></main>
+<footer>Adatlefedettség: {mail.display_number(stats["coverage"])}% ({stats["known_days"]}/{stats["closed_days"]} lezárt nap){credit}</footer></div>
+<div id="tip" role="status" hidden></div><dialog id="zoom" aria-label="Nagyított diagram"></dialog>
+<script type="application/json" id="data">{embedded}</script><script>{SCRIPT}</script></body></html>"""
 
 
 def run_probe(output):
@@ -65,7 +222,6 @@ class Dashboard:
         self.workdir = Path(tempfile.mkdtemp(prefix="aux-dashboard-"))
         self.lock = threading.Lock()
         self.page = self.csv = self.updated = None
-        self.images = {}
         self.attempted = None  # monotonic time of the last fetch; None until the first one
         self.refreshing = False
         self.failed = self.good = False
@@ -89,12 +245,12 @@ class Dashboard:
             self.refreshing, self.attempted = True, time.monotonic()
         try:
             code = self.fetch(output)
-            page, csv_bytes, images = self.render(output, "success" if code in (0, 2) else "failure")
+            page, csv_bytes = self.render(output)
             with self.lock:
                 self.failed = code not in (0, 2)
                 # A failed fetch never replaces data that was fetched successfully earlier.
                 if not self.failed or not self.good:
-                    self.page, self.csv, self.images, self.good = page, csv_bytes, images, not self.failed
+                    self.page, self.csv, self.good = page, csv_bytes, not self.failed
                     self.updated = datetime.now(ZoneInfo("Europe/Budapest"))
         except Exception as exc:  # keep serving the last good page; the next timer tick retries
             print(f"Dashboard frissítési hiba: {type(exc).__name__}", file=sys.stderr)
@@ -107,31 +263,20 @@ class Dashboard:
             with self.lock:
                 self.refreshing = False
 
-    def render(self, output, status):
-        rows, summary, csv_path, total, stats, generated_at = mail.load_report(output, self.location)
-        images = {key: mail.RENDERERS[key][0](stats, IMAGE_DPI) for key in mail.report_images(stats)}
-        version = time.time_ns()
-        sources = {"logo": data_uri((ROOT / "assets" / "aux-logo.png").read_bytes()),
-                   **{key: f"/img/{key}.png?v={version}" for key in images}}
-        page = mail.html_report(stats, total, self.price, sources, status, "dashboard", generated_at,
-                                banner=BANNER, attachment=False, zoom=True)
-        page = page.replace("<head>", "<head><title>AUX Aura energia</title>", 1).replace("</head>", STYLE + "</head>", 1)
-        return page, csv_path.read_bytes() if csv_path and csv_path.exists() else None, images
+    def render(self, output):
+        _, _, csv_path, total, stats, _ = mail.load_report(output, self.location)
+        return page_html(stats, total, self.price), csv_path.read_bytes() if csv_path and csv_path.exists() else None
 
     def banner(self):
-        next_at = "" if self.refreshing else f" · következő automatikus frissítés kb. {self.interval // 60} percen belül"
-        state = ("Frissítés folyamatban, néhány perc múlva töltsd újra az oldalt." if self.refreshing else
+        state = ("Frissítés folyamatban; az oldal magától újratölt." if self.refreshing else
                  "A legutóbbi lekérés sikertelen volt; a korábbi adatok látszanak." if self.failed and self.good else
                  "A lekérés sikertelen. Ellenőrizd a Render ACFREEDOM_* beállításait és a szolgáltatás naplóját."
                  if self.failed else "")
-        link = "color:#004d9f;font-weight:bold;"
-        csv_link = f'<a href="/energy_daily.csv" style="{link}">Napi adatok CSV-ben</a> · ' if self.csv else ""
-        return (f'<div style="max-width:960px;margin:16px auto 0;padding:10px 14px;background:#ffffff;border-radius:10px;'
-                f'font-size:13px;line-height:1.6;color:#1e293b;">Adatok lekérve: <b>{self.updated:%Y. %m. %d. %H:%M}</b>'
-                f'{next_at}<br>{csv_link}<form method="post" action="/refresh" style="display:inline;margin:0;">'
-                f'<button type="submit" style="border:0;background:none;padding:0;font:inherit;cursor:pointer;{link}">'
-                f'Frissítés most</button></form>'
-                + (f'<br><span style="color:#a32929;">{escape(state)}</span>' if state else "") + "</div>")
+        csv_link = '<a class="button" href="/energy_daily.csv">CSV letöltése</a>' if self.csv else ""
+        state = f'<p class="state"{" data-refreshing" if self.refreshing else ""}>{escape(state)}</p>' if state else ""
+        return (f'<header class="top">{LOGO}<h1>Aura energia</h1><span class="updated">Adatok lekérve: <b>{self.updated:%Y. %m. %d. %H:%M}</b>'
+                f' · automatikusan {self.interval // 60} percenként</span>{csv_link}'
+                f'<form method="post" action="/refresh"><button type="submit">Frissítés most</button></form></header>{state}')
 
     def watch(self):
         while True:
@@ -191,10 +336,6 @@ def handler_for(dashboard):
             if path == "/energy_daily.csv" and dashboard.csv:
                 return self.send(200, dashboard.csv, "text/csv; charset=utf-8",
                                  {"Content-Disposition": 'attachment; filename="energy_daily.csv"'})
-            if path.startswith("/img/") and path.endswith(".png"):
-                image = dashboard.images.get(path[5:-4])
-                if image:
-                    return self.send(200, image, "image/png")
             self.send(404, "Nem található.", "text/plain; charset=utf-8")
 
         do_HEAD = do_GET

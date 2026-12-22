@@ -76,8 +76,10 @@ ismert teljes fogyasztás, a mai részleges adattal együtt; mérési adat nélk
 A HTML e-mail beágyazott AUX logóval, PNG grafikonokkal és képek nélkül is olvasható
 HTML-sávokkal készül:
 
-- fejléc az utolsó 7 lezárt nap kWh- és Ft-értékével, apró betűvel a számolt árral,
-  a bekapcsolt napok és órák számával, a heti változással és a telepítés óta ismert összeggel;
+- fejléc az utolsó 7 lezárt nap kWh- és Ft-értékével, a heti változással, a telepítés
+  óta ismert összeggel és apró betűvel a számolt árral;
+- a legfontosabb számok csempéken: tegnap, a következő 7 nap és a hónap vége várhatóan,
+  bekapcsolt órák, egy bekapcsolt óra átlaga, a kedvezményes keret aránya;
 - heti összehasonlítás sávdiagrammal; hőmérsékleti adatnál a heti változás
   időjárási és használati részre bontva (előző hét → időjárás → használat →
   utolsó hét), és az adott hét időjárásában szokásos tartomány a klíma saját
@@ -87,7 +89,8 @@ HTML-sávokkal készül:
   fok hány kWh-t és forintot jelent, és heti oszlopdiagram a tényleges és az
   ilyen időben szokásos fogyasztásról;
 - „Mikor volt bekapcsolva a klíma?”: GitHub-stílusú óra × nap rács az utolsó 14 lezárt
-  napról, napi üzemórával (a workflow `--hourly-days 14` kapcsolóval kéri);
+  napról, napi üzemórával (a workflow `--hourly-days 14` kapcsolóval kéri), alatta az átlagos nap óránként;
+- a hét napjainak átlaga az utolsó 8 hétből, és a telepítés óta mért rekordok;
 - aktivitási naptár a GitHub activity graph mintájára az elmúlt 52 hét napi fogyasztásáról;
 - napi grafikon az utolsó 31 napról: oszlopok, 7 napos mozgóátlag, 30 napos átlag,
   hőmérsékletnél külön hőmérsékleti panel;
