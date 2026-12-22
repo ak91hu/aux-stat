@@ -77,7 +77,7 @@ def chart_data(stats, price):
     month_start, previous_end = yesterday.replace(day=1), stats["previous_month_last"]
     previous_start = previous_end.replace(day=1)
     return {
-        "price": float(price or mail.DISCOUNTED_PRICE), "days": days, "steps": steps, "weeks": weeks,
+        "price": float(price or mail.DISCOUNTED_PRICE), "standby": float(mail.STANDBY), "days": days, "steps": steps, "weeks": weeks,
         "margin": number(mail.Z80 * model["rmse"] * 7 ** 0.5) if model else None,
         "model": {"base": model["base"], "heating": model["heating"], "cooling": model["cooling"],
                   "heat": model["heat_point"] if model["heating"] else None,
@@ -150,7 +150,7 @@ def page_html(stats, total, price):
         options = [(30, "30 nap"), *([(90, "90 nap")] if len(data["days"]) > 30 else []), (0, "Teljes időszak")]
         filters = f'<div class="filters">Időszak {switch("Időszak", "days", options, 30)}</div><div class="facts" id="facts"></div>'
         groups.append(("napok", "Napi adatok", filters, [
-            chart_card("daily", "Napi fogyasztás", "full", note="Pont az alapvonalon: 0 kWh, nem ment a klíma. Kereszt: hiányzó adat."),
+            chart_card("daily", "Napi fogyasztás", "full", note="Pont az alapvonalon: nem ment a klíma (0,1 kWh alatt). Kereszt: hiányzó adat."),
             chart_card("weekdays", "A hét napjai", "narrow", note="Átlagos napi fogyasztás a választott időszakban."),
             chart_card("list", "Napi lista", "wide", note="A fejlécre kattintva rendezhető.", table=False)]))
     if stats["hours"]:

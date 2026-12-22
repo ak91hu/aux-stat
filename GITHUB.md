@@ -94,7 +94,7 @@ HTML-sávokkal készül:
 - aktivitási naptár a GitHub activity graph mintájára az elmúlt 52 hét napi fogyasztásáról;
 - napi grafikon az utolsó 31 napról: oszlopok, 7 napos mozgóátlag, 30 napos átlag,
   hőmérsékletnél külön hőmérsékleti panel;
-- az utolsó 30 nap átlaga, mediánja, legnagyobb és legkisebb nem nulla napja;
+- az utolsó 30 nap átlaga, mediánja, legnagyobb és legkisebb használati napja;
 - az aktuális hónap az előző hónap azonos napjaihoz mérve, az előző hónap összege és havi sávok kWh/nap értékkel;
 - a legutóbbi 14 nap táblázata a bekapcsolt időszakokkal, a hiányzó napok dátumai
   (ha vannak), és csak az előforduló adatállapotok magyarázata.

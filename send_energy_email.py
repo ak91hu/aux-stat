@@ -30,6 +30,7 @@ INK, TEXT, SECONDARY, LINE, SURFACE = "#0b2a4a", "#1e293b", "#475569", "#e2e8f0"
 BRAND = "#004d9f"
 LEVELS = ("#e3e9f1", "#b9d0ec", "#78a5db", "#3373bd", BRAND)
 EMPTY_EDGE, BLANK = "#c3cedb", "blank"
+STANDBY = Decimal("0.1")  # kWh/nap; ez alatt csak készenléti fogyasztás van (a mérő legkisebb lépése 0,03 kWh)
 DAY_LIMITS = (Decimal(2), Decimal(5), Decimal(8))
 HOUR_LIMITS = (Decimal("0.25"), Decimal("0.5"), Decimal(1))
 # The Open-Meteo forecast API serves about 92 past days next to the forecast in one request.
@@ -49,7 +50,8 @@ STATUS_EXPLANATIONS = {
 STATISTICS_EXPLANATION = (
     "A napi átlag, medián, legnagyobb és legkisebb érték az utolsó 30 lezárt nap jelentett adataiból készül, "
     "így a régebbi, más évszakbeli napok nem torzítják. A még tartó mai nap kimarad. "
-    "A jelentett 0 kWh valódi adat: azon a napon nem ment a klíma."
+    "A napi 0,1 kWh alatti fogyasztás készenlét: beleszámít az összegekbe és az átlagokba, de az a nap nem számít "
+    "használatnak."
 )
 SIGNATURE_EXPLANATION = (
     "A riport a klíma saját méréseiből (legfeljebb 90 nap) tanulja meg, hány fok alatt kezd fűteni vagy hány fok "
@@ -67,7 +69,8 @@ PROJECTION_EXPLANATION = (
 )
 HOURS_EXPLANATION = (
     "Egy óra akkor számít bekapcsoltnak, ha abban az órában a klíma áramot fogyasztott. A felhő csak ezeket az órákat "
-    "adja vissza, és az óránkénti értékek összege megegyezik a napi fogyasztással; a többi órában a klíma ki volt kapcsolva."
+    "adja vissza, és az óránkénti értékek összege megegyezik a napi fogyasztással; a többi órában a klíma ki volt kapcsolva. "
+    "Ha egy nap összesen 0,1 kWh-nál kevesebb fogyott, az készenlét, és egyetlen órája sem számít bekapcsoltnak."
 )
 MONTHS = ("jan.", "febr.", "márc.", "ápr.", "máj.", "jún.", "júl.", "aug.", "szept.", "okt.", "nov.", "dec.")
 MONTH_NAMES = ("január", "február", "március", "április", "május", "június", "július", "augusztus",
@@ -137,10 +140,13 @@ def level_labels(limits, zero, unit):
 
 
 def on_hours(hours):
-    return sum(value > 0 for value in hours)
+    """Hours in use of one day; a day below the standby threshold has none."""
+    return sum(value > 0 for value in hours) if sum(hours) >= STANDBY else 0
 
 
 def on_ranges(hours):
+    if not on_hours(hours):
+        return ""
     ranges, start = [], None
     for hour in range(25):
         active = hour < 24 and hours[hour] > 0
@@ -319,7 +325,7 @@ def daily_statistics(rows, report_date, temperatures=None, hourly=None):
 
     window_first = max(report_date - timedelta(days=30), first_day)
     window = {day: value for day, value in reported.items() if day >= window_first}
-    nonzero = {day: value for day, value in window.items() if value > 0}
+    nonzero = {day: value for day, value in window.items() if value >= STANDBY}
     peak_day = max(window, key=window.get) if window else None
     low_day = min(nonzero, key=nonzero.get) if nonzero else None
 
@@ -360,7 +366,8 @@ def daily_statistics(rows, report_date, temperatures=None, hourly=None):
     previous_hours = [hours[day] for day in recent[7:] if day in hours]
     measured_hours = [hours[day] for day in recent if day in hours]
     hour_profile = [sum(day[hour] for day in measured_hours) / len(measured_hours) for hour in range(24)] if measured_hours else []
-    hours_total, hours_on = sum(map(sum, measured_hours)), sum(map(on_hours, measured_hours))
+    hours_on = sum(map(on_hours, measured_hours))
+    hours_total = sum(sum(day) for day in measured_hours if on_hours(day))
 
     weekdays = []
     for weekday in range(7):
@@ -378,7 +385,7 @@ def daily_statistics(rows, report_date, temperatures=None, hourly=None):
 
     streak, longest = 0, None
     for day in sorted(reported):
-        streak = (streak + 1 if reported.get(day - timedelta(days=1)) else 1) if reported[day] else 0
+        streak = (streak + 1 if day - timedelta(days=1) in reported else 1) if reported[day] >= STANDBY else 0
         if streak and (longest is None or streak >= longest[0]):
             longest = (streak, day)
     full_weeks = [(sum(reported[day + timedelta(days=offset)] for offset in range(7)), day) for day in reported
@@ -601,7 +608,7 @@ def chart_png(stats):
     for index, day in enumerate(days):
         if day not in known:
             axis.plot(index, 0, marker="x", color="#94a3b8", markersize=5, markeredgewidth=1.5, clip_on=False, zorder=4)
-        elif known[day] == 0:
+        elif known[day] < STANDBY:
             axis.plot(index, 0, marker="o", color=LEVELS[3], markersize=3, clip_on=False, zorder=4)
     rolling = []
     for day in days:
@@ -757,7 +764,9 @@ def calendar_png(stats):
     cells, months = {}, {}
     for offset in range((yesterday - start).days + 1):
         day = start + timedelta(days=offset)
-        cells[(offset // 7, day.weekday())] = level(stats["known"].get(day), DAY_LIMITS) if day >= stats["first_day"] else BLANK
+        value = stats["known"].get(day)
+        used = Decimal(0) if value is not None and value < STANDBY else value
+        cells[(offset // 7, day.weekday())] = level(used, DAY_LIMITS) if day >= stats["first_day"] else BLANK
         if day.day == 1:
             months[(offset + 6) // 7] = MONTHS[day.month - 1]
     return grid_png(cells, 53, 7, {0: "H", 2: "Sze", 4: "P"}, {column: label for column, label in months.items() if column < 52},
@@ -769,7 +778,7 @@ def hours_png(stats):
     for row, day in enumerate(stats["recent"]):
         hours = stats["hours"].get(day)
         for hour in range(24):
-            cells[(hour, row)] = level(hours[hour], HOUR_LIMITS) if hours else None
+            cells[(hour, row)] = level(hours[hour] if on_hours(hours) else Decimal(0), HOUR_LIMITS) if hours else None
         right[row] = ((f"{on_hours(hours)} óra", f"{display_number(stats['known'].get(day))} kWh") if hours
                       else ("nincs adat", ""))
     return grid_png(cells, 24, len(stats["recent"]), {row: hu_date(day, weekday=True) for row, day in enumerate(stats["recent"])},
@@ -850,7 +859,7 @@ def key_tiles(stats, price):
     if (value := stats["known"].get(stats["yesterday"])) is not None:
         hours = stats["hours"].get(stats["yesterday"])
         tiles.append((f"Tegnap · {hu_date(stats['yesterday'], weekday=True)}", display_number(value), "kWh",
-                      cost_text(value, price) + (f" · {on_hours(hours)} órán át ment" if hours else "")))
+                      cost_text(value, price) + ("" if not hours else f" · {on_hours(hours)} órán át ment" if on_hours(hours) else " · nem ment a klíma")))
     if stats["forecast"]:
         tiles.append(("Következő 7 nap, várhatóan", f"kb. {display_number(stats['forecast_total'], 1)}", "kWh",
                       f"{cost_text(stats['forecast_total'], price)} · "
@@ -1036,10 +1045,10 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
         sections.append(card(
             "Aktivitási naptár · elmúlt 12 hónap",
             picture("calendar", "Naptárrács az elmúlt 12 hónap napi fogyasztásáról, hetenként egy oszlop.")
-            + legend_html(level_labels(DAY_LIMITS, "0 kWh", "kWh/nap") + ("nincs adat",))
+            + legend_html(level_labels(DAY_LIMITS, "nem ment", "kWh/nap") + ("nincs adat",))
             + f'<p style="{MUTED}">Egy négyzet egy nap, oszloponként egy hét. Halvány keret: a telepítés előtti nap; '
               'sötétebb keret: hiányzó adat.</p>',
-            f'<b>{sum(value > 0 for value in year.values())} napon</b> ment a klíma, összesen '
+            f'<b>{sum(value >= STANDBY for value in year.values())} napon</b> ment a klíma, összesen '
             f'<b>{display_number(sum(year.values()))} kWh</b> ({hu_range(max(start, first_day), yesterday, True)}).'))
 
     window = hu_range(stats["window_first"], yesterday) if stats["window_span"] else "nincs lezárt nap"
@@ -1058,8 +1067,8 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
         tile("Napi medián", display_number(stats["median"]), "kWh", "A napok fele ennél kevesebbet fogyasztott"),
         tile("Legnagyobb nap", display_number(stats["peak"]), "kWh",
              hu_date(stats["peak_date"], weekday=True) if stats["peak_date"] else "Nincs jelentett nap"),
-        tile("Legkisebb nem nulla nap", display_number(stats["minimum"]), "kWh",
-             hu_date(stats["minimum_date"], weekday=True) if stats["minimum_date"] else "Nincs fogyasztásos nap")])
+        tile("Legkisebb használati nap", display_number(stats["minimum"]), "kWh",
+             hu_date(stats["minimum_date"], weekday=True) if stats["minimum_date"] else "Egyik napon sem ment a klíma")])
         + f'<p style="{MUTED}">{window} · {stats["window_days"]}/{stats["window_span"]} nap jelentett adattal</p>', usage))
 
     current_label, previous_label, comparison = month_labels(stats)
@@ -1102,7 +1111,7 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
                        if day in stats["temperatures"] else "")
         peak = value is not None and value == table_max and value > 0
         cell = f'padding:9px 4px;border-bottom:1px solid {LINE};vertical-align:top;{"background:#f1f6fc;" if peak else ""}'
-        amount = bar(float(value / table_max) if table_max else 0, BRAND, 8) if value else badge
+        amount = bar(float(value / table_max) if table_max else 0, BRAND, 8) if value and value >= STANDBY else badge
         table_rows.append(
             f'<tr><td style="{cell}white-space:nowrap;">{hu_date(day)} <span style="{SMALL}">'
             f'{WEEKDAYS[day.weekday()]}</span>{temperature}</td>'
@@ -1186,7 +1195,7 @@ def plain_report(rows, stats, total, price, summary, workflow_status, trigger, g
                   f"Napi medián: {display_number(stats['median'])} kWh",
                   f"Legnagyobb napi érték: {display_number(stats['peak'])} kWh "
                   f"({hu_date(stats['peak_date'], weekday=True) if stats['peak_date'] else 'nincs adat'})",
-                  f"Legkisebb nem nulla napi érték: {display_number(stats['minimum'])} kWh "
+                  f"Legkisebb használati nap: {display_number(stats['minimum'])} kWh "
                   f"({hu_date(stats['minimum_date'], weekday=True) if stats['minimum_date'] else 'nincs adat'})",
                   f"{stats['active_days']} napon ment a klíma, {stats['zero_days']} napon nem.", ""])
     current_label, previous_label, comparison = month_labels(stats)
