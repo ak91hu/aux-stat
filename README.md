@@ -117,14 +117,14 @@ lekérdezési hibát jelöli.
 - **A hét napjai:** a hét napjainak átlagos fogyasztása az utolsó 8 hétből.
 - **Aktivitási naptár:** a GitHub activity graph mintájára az elmúlt 52 hét
   minden napja egy négyzet (oszloponként egy hét, hétfőtől vasárnapig), a szín a
-  napi fogyasztás sávja (0, ≤ 2, 2–5, 5–8, > 8 kWh). A telepítés előtti napok
+  napi fogyasztás sávja (nem ment, ≤ 2, 2–5, 5–8, > 8 kWh). A telepítés előtti napok
   halvány, a hiányzó adatú napok erősebb kerettel látszanak.
 - **Napi grafikon:** az utolsó 31 lezárt nap oszlopai (az utolsó 7 nap
   sötétebb), 7 napos mozgóátlag, szaggatott 30 napos átlagvonal és a legnagyobb
   nap értéke. Hőmérsékleti adatnál alatta külön panel mutatja a napi
   átlaghőmérsékletet (nincs második y-tengely).
 - **Napi értékek az utolsó 30 napból:** átlag (Ft/nap becsléssel), medián,
-  legnagyobb és legkisebb nem nulla nap, valamint hogy hány napon ment a klíma.
+  legnagyobb és legkisebb használati nap, valamint hogy hány napon ment a klíma.
 - **Havi fogyasztás:** az aktuális hónap eddigi összege az előző hónap azonos
   napjaihoz mérve, az előző hónap teljes összege és havi sávok kWh/nap értékkel.
 - **Rekordok a telepítés óta:** a legnagyobb nap, a legnagyobb egymást követő 7 nap,
@@ -132,6 +132,9 @@ lekérdezési hibát jelöli.
 - **Legutóbbi 14 nap:** táblázat a hét napjával, átlaghőmérséklettel, arányos sávval és
   a bekapcsolt időszakokkal (például „7:00–8:00, 17:00–19:00 · 3 óra”), a legfrissebb
   nappal kezdve.
+- **Készenlét:** a napi 0,1 kWh alatti fogyasztás nem számít használatnak (a mérő
+  legkisebb lépése 0,03 kWh). Az összegekben és átlagokban benne marad, de a
+  bekapcsolt napok, órák, a sorozat és a legkisebb használati nap kihagyja.
 - **Hiányzó napok:** csak akkor jelenik meg, ha van ilyen, a dátumok felsorolásával.
 - **Magyarázat:** csak a riportban ténylegesen előforduló adatállapotokhoz.
 

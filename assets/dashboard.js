@@ -28,7 +28,10 @@
   const mean = values => values.length ? sum(values) / values.length : null;
   const reported = days => days.filter(day => day.s === "reported" && day.v != null);
   const period = () => state.days ? data.days.slice(-state.days) : data.days;
-  const onHours = hours => hours.filter(value => value > 0).length;
+  // Below the standby threshold the unit was not in use that day, although the energy still counts in every total.
+  const used = value => value >= data.standby;
+  const onHours = hours => used(sum(hours)) ? hours.filter(value => value > 0).length : 0;
+  const daysOnAt = hour => data.hours.filter(day => day.h && onHours(day.h) && day.h[hour] > 0).length;
   const hoursOf = new Map(data.hours.filter(row => row.h).map(row => [row.d, row.h]));
 
   // ---- SVG helpers ----
@@ -238,7 +241,7 @@
         const x = index => left + slot * (index + 0.5);
         const marks = days.map((day, index) => {
           if (day.v == null) { cross(chart, x(index), bottom - 4); return null; }
-          if (!day.v) return svg("circle", { cx: x(index), cy: bottom, r: 3, class: "mid" }, chart.root);
+          if (!used(day.v)) return svg("circle", { cx: x(index), cy: bottom, r: 3, class: "mid" }, chart.root);
           return column(chart.root, x(index) - width / 2, y(day.v), width, bottom, offset + index >= data.days.length - 7 ? "accent" : "soft");
         });
         svg("line", { x1: left, x2: chart.width - 8, y1: bottom, y2: bottom, class: "axis" }, chart.root);
@@ -256,7 +259,7 @@
           .forEach(index => svg("text", { x: Math.min(chart.width - 24, x(index)), y: height - 6, "text-anchor": "middle" }, chart.root, shortDate(days[index].d)));
         interactive(chart, days.map((day, index) => ({
           x: x(index), y: y(day.v ?? 0), title: longDate(day.d), mark: marks[index],
-          rows: [[day.v == null ? "—" : kwh(day.v), day.v == null ? STATUS[day.s] || "ismeretlen" : day.v === 0 ? "nem ment a klíma" : "", "accent"],
+          rows: [[day.v == null ? "—" : kwh(day.v), day.v == null ? STATUS[day.s] || "ismeretlen" : used(day.v) ? "" : "nem ment a klíma", "accent"],
             ...(day.v ? [[forint(day.v), "becsült költség"]] : []),
             ...(hoursOf.has(day.d) ? [[`${onHours(hoursOf.get(day.d))} óra`, "bekapcsolva"]] : []),
             ...(rolling[index] != null ? [[kwh(rolling[index]), "7 napos átlag", "ink"]] : []),
@@ -329,11 +332,11 @@
           const top = 22 + row * index, middle = top + row / 2;
           svg("text", { x: left - 8, y: middle + 4, "text-anchor": "end" }, chart.root, narrow ? shortDate(day.d) : `${shortDate(day.d)}, ${WEEKDAYS[weekday(day.d)]}`);
           for (let hour = 0; hour < 24; hour++) {
-            const value = day.h ? day.h[hour] : null;
+            const value = day.h ? day.h[hour] : null, shade = value == null ? "void" : `l${level(onHours(day.h) ? value : 0, data.hourLimits)}`;
             const mark = svg("rect", { x: left + cell * hour + 1, y: top + 1, width: cell - 2, height: row - 2, rx: Math.min(4, cell / 4),
-              class: value == null ? "void" : `l${level(value, data.hourLimits)}` }, chart.root);
+              class: shade }, chart.root);
             targets.push({ x: left + cell * (hour + 0.5), y: middle, title: `${longDate(day.d)} · ${hour}:00–${hour + 1}:00`, mark,
-              rows: value == null ? [["—", "nincs adat"]] : value === 0 ? [["Kikapcsolva", ""]] : [[kwh(value), "", `l${level(value, data.hourLimits)}`], [forint(value), "becsült költség"]] });
+              rows: value == null ? [["—", "nincs adat"]] : value === 0 ? [["Kikapcsolva", ""]] : [[kwh(value), onHours(day.h) ? "" : "készenlét", shade], [forint(value), "becsült költség"]] });
           }
           if (!day.h) return;
           svg("text", { x: chart.width - right + 8, y: middle + 4, class: "strong" }, chart.root, `${onHours(day.h)}${narrow ? " ó" : " óra"}`);
@@ -347,9 +350,9 @@
       height: () => innerWidth > 980 ? 350 : 260,
       draw: (plot, height) => columnChart(plot, height, "Átlagos nap óránként", data.profile.map((value, hour) => ({
         v: value, c: "mid", names: [`${hour}`], title: `${hour}:00–${hour + 1}:00`,
-        rows: [[kwh(value), "átlagosan", "mid"], [`${data.hours.filter(day => day.h && day.h[hour] > 0).length} napon`, `ment a ${data.hours.filter(day => day.h).length} napból`]]
+        rows: [[kwh(value), "átlagosan", "mid"], [`${daysOnAt(hour)} napon`, `ment a ${data.hours.filter(day => day.h).length} napból`]]
       })), { name: unitName("/óra"), places: 2, every: 3, labelAll: false }),
-      table: () => [["Óra", "Átlag kWh", "Hány napon ment"], data.profile.map((value, hour) => [`${hour}:00–${hour + 1}:00`, number(value, 2), data.hours.filter(day => day.h && day.h[hour] > 0).length])]
+      table: () => [["Óra", "Átlag kWh", "Hány napon ment"], data.profile.map((value, hour) => [`${hour}:00–${hour + 1}:00`, number(value, 2), daysOnAt(hour)])]
     },
     weeks: {
       height: () => 320,
@@ -453,7 +456,7 @@
       },
       cell(plot) { return Math.min(26, Math.max(11, (Math.max(260, plot.clientWidth) - 34) / this.weeks().count)); },
       height(plot) { return this.cell(plot) * 7 + 24; },
-      legend: () => [...levelLegend(data.dayLimits, "0 kWh", "kWh/nap"), ...(data.days.some(day => day.v == null) ? [["axis", "nincs adat", "open"]] : [])],
+      legend: () => [...levelLegend(data.dayLimits, "nem ment", "kWh/nap"), ...(data.days.some(day => day.v == null) ? [["axis", "nincs adat", "open"]] : [])],
       draw(plot) {
         const { start } = this.weeks(), size = this.cell(plot), chart = canvas(plot, size * 7 + 24, "Aktivitási naptár"), targets = [];
         [0, 2, 4, 6].forEach(row => svg("text", { x: 26, y: 22 + size * (row + 0.5) + 4, "text-anchor": "end" }, chart.root, WEEKDAYS[row]));
@@ -465,9 +468,10 @@
             svg("text", { x, y: 13 }, chart.root, MONTHS[+day.d.slice(5, 7) - 1]);
             labelled = x;
           }
-          const mark = svg("rect", { x: x + 1, y: y + 1, width: size - 2, height: size - 2, rx: Math.min(4, size / 4), class: day.v == null ? "void" : `l${level(day.v, data.dayLimits)}` }, chart.root);
+          const shade = day.v == null ? "void" : `l${level(used(day.v) ? day.v : 0, data.dayLimits)}`;
+          const mark = svg("rect", { x: x + 1, y: y + 1, width: size - 2, height: size - 2, rx: Math.min(4, size / 4), class: shade }, chart.root);
           targets.push({ x: x + size / 2, y: y + size / 2, title: longDate(day.d), mark,
-            rows: day.v == null ? [["—", STATUS[day.s] || "ismeretlen"]] : [[kwh(day.v), day.v ? "" : "nem ment a klíma", `l${level(day.v, data.dayLimits)}`], ...(day.v ? [[forint(day.v), "becsült költség"]] : [])] });
+            rows: day.v == null ? [["—", STATUS[day.s] || "ismeretlen"]] : [[kwh(day.v), used(day.v) ? "" : "nem ment a klíma", shade], ...(day.v ? [[forint(day.v), "becsült költség"]] : [])] });
         }
         interactive(chart, targets, { byColumn: false });
       },
@@ -479,7 +483,7 @@
     const box = document.getElementById("facts");
     if (!box) return;
     const days = period(), known = reported(days), values = known.map(day => day.v).sort((a, b) => a - b), middle = values.length >> 1;
-    const top = known.reduce((best, day) => !best || day.v > best.v ? day : best, null), active = values.filter(value => value > 0).length;
+    const top = known.reduce((best, day) => !best || day.v > best.v ? day : best, null), active = values.filter(used).length;
     const median = values.length ? (values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2) : null;
     const total = values.length ? sum(values) : null;
     box.replaceChildren(...[

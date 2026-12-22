@@ -117,7 +117,7 @@ class EmailTests(unittest.TestCase):
             self.assertTrue(part.get_payload(decode=True).startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn("Adatlefedettség: 50,00% (1/2 lezárt nap)", html)
         self.assertIn("1 lezárt naphoz nincs adat:</b> szept. 30. (nincs adat)", html)
-        self.assertIn("Legkisebb nem nulla nap", html)
+        self.assertIn("Legkisebb használati nap", html)
         self.assertIn("keret felett", html)
         self.assertIn('alt="AUX"', html)
         self.assertIn('Heti összehasonlítás', html)
@@ -562,6 +562,21 @@ class EmailTests(unittest.TestCase):
         empty = mail.daily_statistics([], report_date)
         self.assertEqual((mail.record_rows(empty), mail.key_tiles(empty, None), mail.weekday_line(empty), mail.daypart_line(empty)),
                          ([], [], "", ""))
+
+    def test_standby_days_count_in_totals_but_not_as_use(self):
+        report_date = date(2026, 11, 22)
+        rows = daily_rows(report_date - timedelta(days=14), report_date - timedelta(days=1), "2")
+        hourly = {report_date - timedelta(days=back): [None] * 8 + [Decimal(1)] * 2 + [None] * 14 for back in range(1, 15)}
+        for back, value in ((1, "0.0312"), (3, "0.0938")):
+            rows[-back] = {**rows[-back], "consumption_kwh": value}
+            hourly[report_date - timedelta(days=back)] = [Decimal(value)] + [None] * 23
+        rows[-5] = {**rows[-5], "consumption_kwh": "0.1"}
+        stats = mail.daily_statistics(rows, report_date, hourly=hourly)
+        self.assertEqual((stats["weekly_total"], stats["active_days"], stats["zero_days"]), (Decimal("8.2250"), 12, 2))
+        self.assertEqual((stats["weekly_on_days"], stats["weekly_on_hours"], stats["on_average"]), (5, 10, 1))
+        self.assertEqual((stats["minimum"], stats["records"]["streak"]), (Decimal("0.1"), (11, date(2026, 11, 18))))
+        self.assertEqual(mail.on_ranges(stats["hours"][date(2026, 11, 21)]), "")
+        self.assertIn("nem ment a klíma", mail.key_tiles(stats, None)[0][3])
 
     def test_upright_columns_scale_to_the_largest_value(self):
         html = mail.columns([Decimal(0), Decimal(1), Decimal(2), None], ["a", "b"], "#123456", 50)
