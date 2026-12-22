@@ -68,12 +68,17 @@ sötét AUX-kékig), a szövegek szürkék; külön figyelmeztető szín csak a
 lekérdezési hibát jelöli.
 
 - **Fejléc:** az utolsó 7 lezárt nap fogyasztása kWh-ban és becsült forintban,
-  alatta apró betűvel a számolt ár, a bekapcsolt napok és órák száma, a heti
-  változás és a telepítés óta ismert összeg. Hőmérsékleti adatnál három rövid
-  sor foglalja össze a lényeget: mennyi a heti változásból az időjárás és mennyi
-  a használat (például „Ebből kb. +17,2 kWh a hidegebb idő, kb. +7,2 kWh a több
-  használat miatt”), szokásos volt-e a hét az időjárást figyelembe véve, és a
-  következő 7 nap várható fogyasztása forintban.
+  a heti változás és a telepítés óta ismert összeg, alul apró betűvel a számolt ár.
+  Hőmérsékleti adatnál két rövid sor foglalja össze, mennyi a heti változásból az
+  időjárás és mennyi a használat (például „Ebből kb. +17,2 kWh a hidegebb idő,
+  kb. +7,2 kWh a több használat miatt”), és szokásos volt-e a hét az időjárást
+  figyelembe véve.
+- **A legfontosabb számok:** csempéken a tegnapi nap, a következő 7 nap és a hónap
+  végéig várható fogyasztás, a bekapcsolt órák (az előző héttel), egy bekapcsolt óra
+  átlagfogyasztása, és hogy a 30 napos átlag a háztartás napi 6,91 kWh-s kedvezményes
+  keretének hány százaléka. A hónap végi becslés az eddig mért összeg, plusz az
+  előrejelzett napok; az azon túli napokra az előrejelzés napi átlagával (előrejelzés
+  nélkül az utolsó 7 nap átlagával) számol. Csak hiánytalanul mért hónapnál jelenik meg.
 - **Heti összehasonlítás:** a két hét sávdiagramon, dátumtartománnyal és a mért
   napok számával. Hőmérsékleti adat esetén lépcsős sávokkal (előző hét →
   időjárás hatása → használat hatása → utolsó hét), alatta az adott hét
@@ -107,7 +112,9 @@ lekérdezési hibát jelöli.
   órában mért fogyasztás. Jobbra a bekapcsolt órák száma és a napi kWh. Akkor
   jelenik meg, ha a futás `--hourly-days` kapcsolóval óránkénti adatot is kért.
   Egy óra akkor számít bekapcsoltnak, ha volt fogyasztása; a felhő a többi órát
-  nem adja vissza, és az óránkénti értékek összege a napi fogyasztás.
+  nem adja vissza, és az óránkénti értékek összege a napi fogyasztás. Alatta az
+  átlagos nap óránként, és az, melyik napszakra esik a legtöbb fogyasztás.
+- **A hét napjai:** a hét napjainak átlagos fogyasztása az utolsó 8 hétből.
 - **Aktivitási naptár:** a GitHub activity graph mintájára az elmúlt 52 hét
   minden napja egy négyzet (oszloponként egy hét, hétfőtől vasárnapig), a szín a
   napi fogyasztás sávja (0, ≤ 2, 2–5, 5–8, > 8 kWh). A telepítés előtti napok
@@ -120,9 +127,11 @@ lekérdezési hibát jelöli.
   legnagyobb és legkisebb nem nulla nap, valamint hogy hány napon ment a klíma.
 - **Havi fogyasztás:** az aktuális hónap eddigi összege az előző hónap azonos
   napjaihoz mérve, az előző hónap teljes összege és havi sávok kWh/nap értékkel.
-- **Legutóbbi 14 nap:** táblázat a hét napjával, arányos sávval és a bekapcsolt
-  időszakokkal (például „Bekapcsolva: 7:00–8:00, 17:00–19:00 · 3 óra”), a
-  legfrissebb nappal kezdve.
+- **Rekordok a telepítés óta:** a legnagyobb nap, a legnagyobb egymást követő 7 nap,
+  a legnagyobb óra (utolsó 14 nap) és a leghosszabb megszakítás nélküli használat.
+- **Legutóbbi 14 nap:** táblázat a hét napjával, átlaghőmérséklettel, arányos sávval és
+  a bekapcsolt időszakokkal (például „7:00–8:00, 17:00–19:00 · 3 óra”), a legfrissebb
+  nappal kezdve.
 - **Hiányzó napok:** csak akkor jelenik meg, ha van ilyen, a dátumok felsorolásával.
 - **Magyarázat:** csak a riportban ténylegesen előforduló adatállapotokhoz.
 
@@ -150,13 +159,24 @@ Részletes beállítás és SMTP-példa: **[GITHUB.md](GITHUB.md)**.
 
 ## Online dashboard (Render)
 
-A `dashboard.py` ugyanazt a riportot jeleníti meg böngészőben, amit az e-mail
-tartalmaz: heti összevetés, előrejelzés, időjárás-hatás, óránkénti rács,
-aktivitási naptár, napi és havi adatok. Az adatokat magától kéri le az AUX
-felhőből (alapértelmezésben óránként, illetve megnyitáskor, ha régebbiek), a
-**Frissítés most** gomb pedig azonnali lekérést indít (legfeljebb 5 percenként).
-A napi adatsor CSV-ben letölthető. A grafikonok nagy felbontásúak (2880 px széles),
-rájuk kattintva nagyított nézetben, onnan pedig teljes méretben nyílnak meg.
+A `dashboard.py` ugyanezeket a számokat interaktív weboldalon mutatja. Az oldalon
+nincs kép: minden grafikon a böngészőben, SVG-ként rajzolt élő diagram
+(`assets/dashboard.js`, külső könyvtár és külső kérés nélkül).
+
+- Rámutatva, koppintva vagy fókusz után a nyílbillentyűkkel minden oszlop, pont és
+  négyzet pontos értéke és Ft-becslése megjelenik.
+- A **kWh / Ft** kapcsoló az összes diagram egységét váltja, a **30 nap / 90 nap /
+  Teljes időszak** választó a napi adatok szakaszát (összegek, napi grafikon, a hét
+  napjai, napi lista) szűri.
+- Minden diagram átváltható **táblázatra**, és **nagyítható** teljes ablakra.
+- Az e-mailen felül: rendezhető napi lista a szokásostól való eltéréssel, hőmérséklet–fogyasztás
+  pontdiagram, a hónap halmozott fogyasztása az előző hónaphoz mérve a várható
+  folytatással, és a mai nap eddigi fogyasztása.
+- Mobilon is használható, és követi az eszköz világos vagy sötét témáját.
+
+Az adatokat magától kéri le az AUX felhőből (alapértelmezésben óránként, illetve
+megnyitáskor, ha régebbiek), a **Frissítés most** gomb pedig azonnali lekérést indít
+(legfeljebb 5 percenként). A napi adatsor CSV-ben letölthető.
 Az oldal nyilvános, belépés nem kell; a keresők indexelését letiltja.
 
 Beállítás egyszer, a GitHub-secretek újragépelése nélkül:

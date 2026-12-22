@@ -525,6 +525,50 @@ class EmailTests(unittest.TestCase):
         del hourly[report_date - timedelta(days=5)]
         self.assertIsNone(mail.daily_statistics(rows, report_date, hourly=hourly)["weekly_on_hours"])
 
+    def test_month_end_projection_uses_forecast_then_its_average(self):
+        report_date = date(2026, 12, 2)
+        rows = daily_rows(date(2026, 11, 1), date(2026, 12, 1), "3")
+        stats = mail.daily_statistics(rows, report_date)
+        self.assertEqual((stats["projection"], stats["projection_days"]), (93, 30))
+        temperatures = {report_date + timedelta(days=offset): Decimal(offset % 21 - 2) for offset in range(-91, 7)}
+        rows = [{"date": day.isoformat(), "consumption_kwh": f"{0.2 + 0.5 * max(0, 14 - float(value)):.4f}",
+                 "status": "reported"} for day, value in sorted(temperatures.items()) if day < report_date]
+        stats = mail.daily_statistics(rows, report_date, temperatures)
+        self.assertEqual(stats["projection"], stats["monthly_total"] + stats["forecast_total"] + stats["forecast_total"] / 7 * 23)
+        self.assertIsNone(mail.daily_statistics(rows, date(2026, 12, 1), temperatures)["projection"])
+        rows[-1] = {**rows[-1], "consumption_kwh": "", "status": "no_data"}
+        self.assertIsNone(mail.daily_statistics(rows, report_date, temperatures)["projection"])
+
+    def test_usage_patterns_and_records(self):
+        report_date = date(2026, 11, 23)  # Monday
+        rows = daily_rows(date(2026, 11, 2), date(2026, 11, 22), "1")
+        for index, value in ((2, "0"), (12, "8"), (13, "")):
+            rows[index] = {**rows[index], "consumption_kwh": value, "status": "reported" if value else "no_data"}
+        hourly = {report_date - timedelta(days=back): [None] * 24 for back in range(1, 15)}
+        for hours in hourly.values():
+            hours[19] = Decimal("0.75")
+            hours[7] = Decimal("0.25")
+        stats = mail.daily_statistics(rows, report_date, hourly=hourly)
+        self.assertEqual(stats["records"], {"day": (8, date(2026, 11, 14)), "week": (14, date(2026, 11, 8)),
+                                            "hour": (Decimal("0.75"), date(2026, 11, 22), 19), "streak": (10, date(2026, 11, 14))})
+        self.assertEqual((stats["weekdays"][2], stats["weekdays"][5], stats["weekdays"][6]),
+                         ((Decimal(2) / 3, 3), (Decimal(10) / 3, 3), (1, 2)))
+        self.assertEqual((stats["on_average"], stats["hour_profile"][19], stats["weekly_previous_on_hours"]),
+                         (Decimal("0.5"), Decimal("0.75"), 14))
+        self.assertEqual(mail.daypart_line(stats),
+                         "A legtöbbet este (18–24 óra) fogyaszt: ekkorra esik az utolsó 14 nap fogyasztásának 75%-a.")
+        self.assertEqual(mail.weekday_line(stats),
+                         "Átlagosan szombaton fogyaszt a legtöbbet (3,3 kWh), szerdán a legkevesebbet (0,7 kWh).")
+        empty = mail.daily_statistics([], report_date)
+        self.assertEqual((mail.record_rows(empty), mail.key_tiles(empty, None), mail.weekday_line(empty), mail.daypart_line(empty)),
+                         ([], [], "", ""))
+
+    def test_upright_columns_scale_to_the_largest_value(self):
+        html = mail.columns([Decimal(0), Decimal(1), Decimal(2), None], ["a", "b"], "#123456", 50)
+        self.assertEqual(re.findall(r"height:(\d+)px;background:(#\w+)", html),
+                         [("1", mail.LEVELS[0]), ("25", "#123456"), ("50", "#123456"), ("1", mail.LEVELS[0])])
+        self.assertEqual(html.count('colspan="2"'), 2)
+
     def test_activity_levels_and_calendar_cover_a_rolling_year(self):
         self.assertEqual([mail.level(Decimal(value), mail.DAY_LIMITS) for value in ("0", "0.1", "2", "2.1", "5", "8", "13")],
                          [0, 1, 1, 2, 2, 3, 4])
