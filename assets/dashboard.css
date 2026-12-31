@@ -67,8 +67,9 @@ background:var(--page);border-bottom:1px solid var(--line)}
 .plot{margin-top:8px}
 .plot svg{display:block;width:100%;touch-action:pan-y}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.facts.stats{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
 
-svg text{font-size:11.5px;fill:var(--muted);font-family:inherit}
+svg text{font-size:12px;fill:var(--muted);font-family:inherit}
 svg .strong{fill:var(--ink);font-weight:600}
 svg .name{fill:var(--text);font-size:13px}
 .gridline{stroke:var(--line);stroke-width:1}.axis{stroke:var(--axis);stroke-width:1}
@@ -114,7 +115,7 @@ dialog .scroll{max-height:calc(100vh - 150px)}
 dialog .card{height:100%;overflow:auto;box-shadow:none}
 @media (max-width:980px){.overview{grid-template-columns:minmax(0,1fr)}.card,.card.wide,.card.narrow{grid-column:span 12}}
 @media (max-width:600px){.wrap{padding:0 12px 32px}.bar{margin:14px -12px 0;padding:8px 12px}.bar nav{order:2;width:100%}.bar .switch{margin-left:0}
-.updated{margin-left:0;width:100%}.tiles,.facts{grid-template-columns:1fr 1fr}.tile{padding:12px}.tile strong{font-size:21px}.card{padding:16px 14px}
+.updated{margin-left:0;width:100%}.tiles,.facts,.facts.stats{grid-template-columns:1fr 1fr}.tile{padding:12px}.tile strong{font-size:21px}.card{padding:16px 14px}
 .hero .big{font-size:48px}dialog{width:100vw;height:100vh;border-radius:0}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media print{.bar,.tools,.top form,.button{display:none}}

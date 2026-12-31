@@ -178,11 +178,12 @@ nincs kép: minden grafikon a böngészőben, SVG-ként rajzolt élő diagram
   négyzet pontos értéke és Ft-becslése megjelenik.
 - A **kWh / Ft** kapcsoló az összes diagram egységét váltja, a **30 nap / 90 nap /
   Teljes időszak** választó a napi adatok szakaszát (összegek, napi grafikon, a hét
-  napjai, napi lista) szűri.
+  napjai, napi lista, napok megoszlása) szűri.
 - Minden diagram átváltható **táblázatra**, és **nagyítható** teljes ablakra.
 - Az e-mailen felül: rendezhető napi lista a szokásostól való eltéréssel, hőmérséklet–fogyasztás
   pontdiagram, a hónap halmozott fogyasztása az előző hónaphoz mérve a várható
-  folytatással, és a mai nap eddigi fogyasztása.
+  folytatással, a 30 napos átlag alakulása, a napi működési idő diagramja és a mai nap
+  eddigi fogyasztása. A **További statisztikák** ugyanazokat a számokat mutatja, mint az e-mail.
 - Mobilon is használható, és követi az eszköz világos vagy sötét témáját.
 
 Az adatokat magától kéri le az AUX felhőből (alapértelmezésben óránként, illetve
