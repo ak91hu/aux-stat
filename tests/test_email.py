@@ -4,6 +4,7 @@ import json
 import re
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from email.parser import BytesParser
 from email.policy import default
@@ -444,10 +445,32 @@ class EmailTests(unittest.TestCase):
         url = urlopen.call_args[0][0]
         self.assertTrue(url.startswith("https://api.open-meteo.com/v1/forecast?"))
         self.assertIn("start_date=2026-11-20", url)
-        with patch.object(mail.urllib.request, "urlopen", side_effect=OSError("offline")), \
-                contextlib.redirect_stderr(io.StringIO()) as log:
+        with patch.object(mail.urllib.request, "urlopen", side_effect=OSError("offline")) as urlopen, \
+                patch.object(mail.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()) as log:
             self.assertEqual(mail.daily_temperatures(47.5, 19.04, date(2026, 11, 20), date(2026, 11, 21), "Europe/Budapest"), {})
-        self.assertIn("időjárási adatok nem érhetők el", log.getvalue())
+        self.assertIn("időjárási adatok nem érhetők el (OSError)", log.getvalue())
+        self.assertEqual((urlopen.call_count, sleep.call_count), (3, 2))
+
+    def test_weather_retries_a_rate_limit_but_not_a_rejected_request(self):
+        def error(code, body):
+            return urllib.error.HTTPError("https://example.test/?latitude=47.5", code, "", {}, io.BytesIO(body))
+        request = (47.5, 19.04, date(2026, 11, 20), date(2026, 11, 20), "Europe/Budapest")
+        limit = b'{"error": true, "reason": "Daily API request limit exceeded."}'
+        response = MagicMock()
+        response.__enter__.return_value = io.BytesIO(json.dumps({"daily": {
+            "time": ["2026-11-20"], "temperature_2m_max": [10], "temperature_2m_min": [2]}}).encode())
+        with patch.object(mail.time, "sleep"):
+            with patch.object(mail.urllib.request, "urlopen", side_effect=[error(429, limit), response]):
+                self.assertEqual(mail.fetch_temperatures(*request), {date(2026, 11, 20): Decimal(6)})
+            for code, body, calls, cause in ((429, limit, 3, "(HTTP 429: Daily API request limit exceeded.)"),
+                                             (502, b"", 3, "(HTTP 502)"), (400, b"47.5", 1, "(HTTP 400)")):
+                with self.subTest(code=code), contextlib.redirect_stderr(io.StringIO()) as log, \
+                        patch.object(mail.urllib.request, "urlopen",
+                                     side_effect=[error(code, body) for _ in range(3)]) as urlopen:
+                    self.assertEqual(mail.daily_temperatures(*request), {})
+                    self.assertEqual(urlopen.call_count, calls)
+                    self.assertIn(cause, log.getvalue())
+                    self.assertNotIn("47.5", log.getvalue())
 
     def test_weather_is_credited_and_charted_when_location_is_set(self):
         report_date = date(2026, 12, 2)

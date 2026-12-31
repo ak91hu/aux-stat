@@ -164,7 +164,8 @@ szövegként a kép alatt áll, a számok és mértékegységeik pedig nem törh
 A workflow a felhőbejelentkezés előtt ellenőrzi a szükséges beállításokat,
 és hiány esetén csak a hiányzó változók nevét írja ki. Sikertelen
 levélküldés hibássá teszi a workflow-t. Ha az időjárási szolgáltatás nem
-érhető el, a riport hőmérséklet nélkül készül el.
+érhető el, kétszer újrapróbálja, majd a riport hőmérséklet nélkül készül el; a hiba
+oka a naplóba kerül.
 
 Részletes beállítás és SMTP-példa: **[GITHUB.md](GITHUB.md)**.
 
@@ -222,7 +223,9 @@ A Free csomag 15 perc tétlenség után leállítja a szolgáltatást; ilyenkor 
 megnyitás kb. egy percig ébreszti, majd 1–2 percig tölti le a teljes időszakot
 (addig egy animált, önfrissülő betöltőképernyő látszik). Az adatok csak a
 memóriában és ideiglenes könyvtárban vannak, újraindításkor újra lekéri őket.
-Sikertelen lekérésnél a korábbi adatok maradnak. A `main` ágra küldött push
+Sikertelen lekérésnél a korábbi adatok maradnak. Ez az időjárásra is igaz: ha az
+Open-Meteo nem válaszol, az utolsó sikeres hőmérsékletek látszanak, a hiba oka pedig
+a lap tetején és a naplóban olvasható. A `main` ágra küldött push
 után a Render automatikusan újratelepít. Helyben: `python dashboard.py`,
 majd http://localhost:8000/.
 

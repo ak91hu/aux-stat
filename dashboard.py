@@ -246,6 +246,7 @@ class Dashboard:
         self.attempted = None  # monotonic time of the last fetch; None until the first one
         self.refreshing = False
         self.failed = self.good = False
+        self.temperatures, self.weather_error = {}, None  # last good weather, cause of the latest failure
 
     def stale(self):
         return self.attempted is None or time.monotonic() - self.attempted >= self.interval
@@ -284,15 +285,27 @@ class Dashboard:
             with self.lock:
                 self.refreshing = False
 
+    def weather(self, *request):
+        """A failed weather request keeps the temperatures that were fetched successfully earlier."""
+        try:
+            self.temperatures, self.weather_error = mail.fetch_temperatures(*request), None
+        except mail.WEATHER_ERRORS as exc:
+            self.weather_error = mail.weather_failure(exc)
+            print(f"Az időjárási adatok nem érhetők el ({self.weather_error}).", file=sys.stderr)
+        return self.temperatures
+
     def render(self, output):
-        _, _, csv_path, total, stats, _ = mail.load_report(output, self.location)
+        _, _, csv_path, total, stats, _ = mail.load_report(output, self.location, self.weather)
         return page_html(stats, total, self.price), csv_path.read_bytes() if csv_path and csv_path.exists() else None
 
     def banner(self):
         state = ("Frissítés folyamatban; az oldal magától újratölt." if self.refreshing else
                  "A legutóbbi lekérés sikertelen volt; a korábbi adatok látszanak." if self.failed and self.good else
                  "A lekérés sikertelen. Ellenőrizd a Render ACFREEDOM_* beállításait és a szolgáltatás naplóját."
-                 if self.failed else "")
+                 if self.failed else
+                 f"Az időjárási adatok most nem frissíthetők ({self.weather_error}); "
+                 + ("a korábbi hőmérsékletek látszanak." if self.temperatures else "az időjárási diagramok hiányoznak.")
+                 if self.weather_error else "")
         csv_link = '<a class="button" href="/energy_daily.csv">CSV letöltése</a>' if self.csv else ""
         state = f'<p class="state"{" data-refreshing" if self.refreshing else ""}>{escape(state)}</p>' if state else ""
         return (f'<header class="top">{LOGO}<h1>Aura energia</h1><span class="updated">Adatok lekérve: <b>{self.updated:%Y. %m. %d. %H:%M}</b>'
