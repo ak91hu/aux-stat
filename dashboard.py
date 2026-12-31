@@ -74,10 +74,18 @@ def chart_data(stats, price):
             totals.append(number(total))
         return totals
 
+    # The 30-day average of a day counts only when nearly all of its days were measured.
+    trend = []
+    for offset in range(29, (yesterday - first).days + 1):
+        day = first + timedelta(days=offset)
+        values = [reported[past] for back in range(30) if (past := day - timedelta(days=back)) in reported]
+        trend.append({"d": day.isoformat(), "v": number(sum(values) / len(values)) if len(values) >= 25 else None})
+
     month_start, previous_end = yesterday.replace(day=1), stats["previous_month_last"]
     previous_start = previous_end.replace(day=1)
     return {
         "price": float(price or mail.DISCOUNTED_PRICE), "standby": float(mail.STANDBY), "days": days, "steps": steps, "weeks": weeks,
+        "trend": trend if sum(point["v"] is not None for point in trend) > 1 else [],
         "margin": number(mail.Z80 * model["rmse"] * 7 ** 0.5) if model else None,
         "model": {"base": model["base"], "heating": model["heating"], "cooling": model["cooling"],
                   "heat": model["heat_point"] if model["heating"] else None,
@@ -149,14 +157,27 @@ def page_html(stats, total, price):
     if stats["known"]:
         options = [(30, "30 nap"), *([(90, "90 nap")] if len(data["days"]) > 30 else []), (0, "Teljes időszak")]
         filters = f'<div class="filters">Időszak {switch("Időszak", "days", options, 30)}</div><div class="facts" id="facts"></div>'
-        groups.append(("napok", "Napi adatok", filters, [
+        cards = [
             chart_card("daily", "Napi fogyasztás", "full", note="Pont az alapvonalon: nem ment a klíma (0,1 kWh alatt). Kereszt: hiányzó adat."),
             chart_card("weekdays", "A hét napjai", "narrow", note="Átlagos napi fogyasztás a választott időszakban."),
-            chart_card("list", "Napi lista", "wide", note="A fejlécre kattintva rendezhető.", table=False)]))
+            chart_card("list", "Napi lista", "wide", note="A fejlécre kattintva rendezhető.", table=False),
+            chart_card("bands", "Napok megoszlása", "narrow" if data["trend"] else "full",
+                       note="Hány nap esett az egyes napi fogyasztási sávokba (kWh) a választott időszakban. 0: nem ment a klíma.")]
+        if data["trend"]:
+            cards.append(chart_card("trend", "30 napos átlag alakulása", "wide",
+                                    note="Minden pont az addigi 30 nap napi átlaga; így látszik a tartós változás. A teljes időszakot mutatja."))
+        groups.append(("napok", "Napi adatok", filters, cards))
+    if extra := mail.extra_rows(stats, price):
+        tiles_html = "".join(tile(label, *value.partition(" ")[::2], hint) for label, value, hint in extra)
+        groups.append(("statisztikak", "További statisztikák", f'<div class="facts stats">{tiles_html}</div>', []))
     if stats["hours"]:
         cards = [chart_card("hours", "Mikor volt bekapcsolva a klíma?", "wide", note="Az utolsó 14 lezárt nap óránként, a legfrissebb felül.")]
         if any(stats["hour_profile"]):
             cards.append(chart_card("profile", "Átlagos nap óránként", "narrow", lead=escape(mail.daypart_line(stats))))
+        cards.append(chart_card("runtime", "Működési idő naponta", "wide" if data["profile"] and any(data["profile"]) else "full",
+                                note="Hány órában fogyasztott áramot a klíma az utolsó 14 lezárt napon."))
+        if any(stats["hour_profile"]):
+            cards.append(chart_card("dayparts", "Napszakok", "narrow", note="Átlagos napi fogyasztás napszakonként, az utolsó 14 napból."))
         groups.append(("hasznalat", "Használat", "", cards))
     if data["weeks"]:
         groups.append(("idojaras", "Időjárás", "", [
@@ -182,7 +203,7 @@ def page_html(stats, total, price):
             cards.append('<section class="card narrow records"><header><h3>Rekordok a telepítés óta</h3></header>'
                          f"<table><tbody>{records}</tbody></table></section>")
         groups.append(("honapok", "Hónapok és rekordok", "", cards))
-    groups = [group for group in groups if group[3]]
+    groups = [group for group in groups if group[2] or group[3]]
     quality = mail.missing_text(stats)
     details = "".join(f"<details><summary>{escape(label)}</summary><p>{escape(text)}</p></details>"
                       for label, text in mail.explanations(stats, price))
@@ -190,12 +211,12 @@ def page_html(stats, total, price):
     nav = "".join(f'<a href="#{anchor}">{title}</a>' for anchor, title, _, _ in groups)
     bar = (f'<div class="bar"><nav aria-label="Szakaszok">{nav}</nav>'
            f'{switch("Diagramok egysége", "unit", (("kwh", "kWh"), ("ft", "Ft")), "kwh")}</div>') if groups else ""
-    sections = "".join(f'<h2 id="{anchor}">{title}</h2>{before}<div class="grid">{"".join(cards)}</div>'
-                       for anchor, title, before, cards in groups)
+    sections = mail.keep_together("".join(f'<h2 id="{anchor}">{title}</h2>{before}<div class="grid">{"".join(cards)}</div>'
+                       for anchor, title, before, cards in groups))
     embedded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     return f"""<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AUX Aura energia</title><style>{STYLE}</style></head><body><div class="wrap">{BANNER}
-<main><div class="overview">{hero}<div class="tiles">{"".join(tile(*content) for content in tiles)}</div></div>
+<main><div class="overview">{mail.keep_together(hero)}<div class="tiles">{mail.keep_together("".join(tile(*content) for content in tiles))}</div></div>
 <noscript><p class="state">A diagramokhoz engedélyezd a JavaScriptet; a számok és a CSV anélkül is elérhetők.</p></noscript>
 {bar}{sections}
 <h2>Hogyan olvasd az adatokat?</h2><section class="card">{f"<p>{quality}</p>" if quality else ""}{details}</section></main>

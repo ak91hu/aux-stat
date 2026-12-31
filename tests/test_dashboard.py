@@ -61,7 +61,7 @@ class DashboardTests(unittest.TestCase):
         page = body.decode("utf-8")
         self.assertNotRegex(page, r"<img|<canvas|data:image|\.png")
         self.assertEqual(self.request("/img/chart.png")[0].status, 404)
-        for key in ("steps", "daily", "weekdays", "list", "hours", "profile", "months", "calendar"):
+        for key in ("steps", "daily", "weekdays", "list", "bands", "trend", "hours", "profile", "runtime", "dayparts", "months", "calendar"):
             self.assertIn(f'data-chart="{key}"', page)
             self.assertRegex(dashboard.SCRIPT, rf"\n    {key}: \{{")
         data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page)[1])
@@ -83,6 +83,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((data["pace"]["current"][-1], data["pace"]["previous"], data["pace"]["projection"]), (40, [], 60))
         rows[-1] = {**rows[-1], "consumption_kwh": "", "status": "no_data"}
         self.assertIsNone(dashboard.chart_data(mail.daily_statistics(rows, date(2026, 11, 21)), None)["pace"])
+
+    def test_trend_needs_nearly_complete_30_days(self):
+        rows = daily_rows(date(2026, 10, 1), date(2026, 11, 20), "2")
+        trend = dashboard.chart_data(mail.daily_statistics(rows, date(2026, 11, 21)), None)["trend"]
+        self.assertEqual((len(trend), trend[0], trend[-1]["d"]), (22, {"d": "2026-10-30", "v": 2}, "2026-11-20"))
+        for index in range(6):
+            rows[index] = {**rows[index], "consumption_kwh": "", "status": "no_data"}
+        trend = dashboard.chart_data(mail.daily_statistics(rows, date(2026, 11, 21)), None)["trend"]
+        self.assertEqual((trend[0]["v"], trend[-1]["v"]), (None, 2))
+        self.assertEqual(dashboard.chart_data(mail.daily_statistics(rows[-20:], date(2026, 11, 21)), None)["trend"], [])
+
+    def test_further_statistics_are_in_the_page_without_script(self):
+        rows = daily_rows(date(2026, 9, 16), date(2026, 11, 20), "2")
+        page = dashboard.page_html(mail.daily_statistics(rows, date(2026, 11, 21)), None, None).split("<script")[0]
+        self.assertIn('href="#statisztikak"', page)
+        for label in ("30 napos átlag változása", "Hétvégi átlag", "Napok a napi keret felett"):
+            self.assertIn(f"<span>{label}</span>", page)
 
     def test_page_without_measurements_reports_unknown(self):
         page = dashboard.page_html(mail.daily_statistics([], date(2026, 11, 21)), None, None)
