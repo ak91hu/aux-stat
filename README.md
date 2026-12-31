@@ -109,28 +109,35 @@ lekérdezési hibát jelöli.
   adaton ez egyezett a heti eltérések tényleges 10–90%-os tartományával.
 - **Mikor volt bekapcsolva a klíma?** GitHub-stílusú rács az utolsó 14 lezárt
   napról: soronként egy nap, oszloponként egy óra, a négyzet színe az abban az
-  órában mért fogyasztás. Jobbra a bekapcsolt órák száma és a napi kWh. Akkor
+  órában mért fogyasztás. Akkor
   jelenik meg, ha a futás `--hourly-days` kapcsolóval óránkénti adatot is kért.
   Egy óra akkor számít bekapcsoltnak, ha volt fogyasztása; a felhő a többi órát
   nem adja vissza, és az óránkénti értékek összege a napi fogyasztás. Alatta az
-  átlagos nap óránként, és az, melyik napszakra esik a legtöbb fogyasztás.
+  átlagos nap óránként és a négy napszak aránya.
 - **A hét napjai:** a hét napjainak átlagos fogyasztása az utolsó 8 hétből.
 - **Aktivitási naptár:** a GitHub activity graph mintájára az elmúlt 52 hét
   minden napja egy négyzet (oszloponként egy hét, hétfőtől vasárnapig), a szín a
   napi fogyasztás sávja (nem ment, ≤ 2, 2–5, 5–8, > 8 kWh). A telepítés előtti napok
-  halvány, a hiányzó adatú napok erősebb kerettel látszanak.
+  halvány, a hiányzó adatú napok erősebb kerettel látszanak. A két félév egymás alatt van,
+  hogy a hónapnevek elférjenek; a régebbi csak akkor jelenik meg, ha van adata.
 - **Napi grafikon:** az utolsó 31 lezárt nap oszlopai (az utolsó 7 nap
   sötétebb), 7 napos mozgóátlag, szaggatott 30 napos átlagvonal és a legnagyobb
   nap értéke. Hőmérsékleti adatnál alatta külön panel mutatja a napi
   átlaghőmérsékletet (nincs második y-tengely).
 - **Napi értékek az utolsó 30 napból:** átlag (Ft/nap becsléssel), medián,
   legnagyobb és legkisebb használati nap, valamint hogy hány napon ment a klíma.
+- **Napok megoszlása:** az utolsó 30 napból hány nap esett az egyes fogyasztási sávokba.
+- **További statisztikák:** a 30 napos átlag változása az azelőtti 30 naphoz képest (ha
+  mindkettőből legalább 25 nap mért), a telepítés óta számolt napi átlag, a hétköznapok és
+  hétvégék átlaga (8 hét), a napi 6,91 kWh-s keretet egymaga túllépő napok száma, a napi
+  működési idő, a napi bekapcsolások száma és a leghosszabb egyhuzamban futott idő
+  (14 nap, órás felbontással), valamint a leghidegebb nap fogyasztása.
 - **Havi fogyasztás:** az aktuális hónap eddigi összege az előző hónap azonos
   napjaihoz mérve, az előző hónap teljes összege és havi sávok kWh/nap értékkel.
 - **Rekordok a telepítés óta:** a legnagyobb nap, a legnagyobb egymást követő 7 nap,
   a legnagyobb óra (utolsó 14 nap) és a leghosszabb megszakítás nélküli használat.
 - **Legutóbbi 14 nap:** táblázat a hét napjával, átlaghőmérséklettel, arányos sávval és
-  a bekapcsolt időszakokkal (például „7:00–8:00, 17:00–19:00 · 3 óra”), a legfrissebb
+  a bekapcsolt időszakokkal (például „3 óra · 7–8, 17–19 óra között”), a legfrissebb
   nappal kezdve.
 - **Készenlét:** a napi 0,1 kWh alatti fogyasztás nem számít használatnak (a mérő
   legkisebb lépése 0,03 kWh). Az összegekben és átlagokban benne marad, de a
@@ -151,7 +158,8 @@ A tárgy formátuma: `AUX Aura energiariport • nov. 15–21.: 32,50 kWh (↓ 9
 Az „összesen” a telepítés óta ismert teljes fogyasztás a mai részleges adattal;
 mérési adat nélkül „összesen: ismeretlen” szerepel. A dátumok magyar formátumúak.
 A logó és a grafikonok beágyazott képek, külső letöltés nélkül; képek nélkül is
-olvasható a számok többsége. A grafikonok 64 színű palettás PNG-k: ugyanolyan
+olvasható a számok többsége. A grafikonok telefonszélességre készülnek, a jelmagyarázatuk
+szövegként a kép alatt áll, a számok és mértékegységeik pedig nem törhetnek külön sorba. A grafikonok 64 színű palettás PNG-k: ugyanolyan
 élesek, de harmadannyi helyet foglalnak, így a teljes levél kb. fele akkora. A CSV és a szöveges változat a teljes adatsort megőrzi.
 A workflow a felhőbejelentkezés előtt ellenőrzi a szükséges beállításokat,
 és hiány esetén csak a hiányzó változók nevét írja ki. Sikertelen
