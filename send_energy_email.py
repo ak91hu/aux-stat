@@ -10,6 +10,8 @@ import re
 import smtplib
 import ssl
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -246,19 +248,49 @@ def kwh_decimal(value):
     return Decimal(f"{value:.4f}")
 
 
-def daily_temperatures(latitude, longitude, first, last, timezone):
-    """Daily mean of the Open-Meteo maximum and minimum; the report is still sent without it."""
+WEATHER_ERRORS = (OSError, ValueError, KeyError, TypeError)
+WEATHER_RETRY_WAITS = (3, 15)  # seconds before the second and the third attempt
+
+
+def weather_failure(exc):
+    """Short cause for the log; never the request address, because that holds the location."""
+    if isinstance(exc, urllib.error.HTTPError):
+        cause = f"HTTP {exc.code}"
+        if exc.code == 429:  # the service tells here whether the minutely, hourly or daily limit was reached
+            try:
+                cause += f": {json.loads(exc.read(1000))['reason']}"
+            except WEATHER_ERRORS:
+                pass
+        return cause
+    return type(exc.reason if isinstance(exc, urllib.error.URLError) else exc).__name__
+
+
+def fetch_temperatures(latitude, longitude, first, last, timezone):
+    """Daily mean of the Open-Meteo maximum and minimum; raises one of WEATHER_ERRORS after the last attempt."""
     query = urllib.parse.urlencode({"latitude": latitude, "longitude": longitude, "timezone": timezone,
                                     "daily": "temperature_2m_max,temperature_2m_min",
                                     "start_date": first.isoformat(), "end_date": last.isoformat()})
+    for wait in (*WEATHER_RETRY_WAITS, None):
+        try:
+            with urllib.request.urlopen(f"https://api.open-meteo.com/v1/forecast?{query}", timeout=20) as response:
+                daily = json.load(response)["daily"]
+            return {date.fromisoformat(day): (Decimal(str(high)) + Decimal(str(low))) / 2
+                    for day, high, low in zip(daily["time"], daily["temperature_2m_max"], daily["temperature_2m_min"])
+                    if high is not None and low is not None}
+        except WEATHER_ERRORS as exc:
+            rejected = isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code != 429
+            if wait is None or rejected:
+                raise
+            time.sleep(wait)
+
+
+def daily_temperatures(*request):
+    """The report is still sent when the weather service fails."""
     try:
-        with urllib.request.urlopen(f"https://api.open-meteo.com/v1/forecast?{query}", timeout=20) as response:
-            daily = json.load(response)["daily"]
-        return {date.fromisoformat(day): (Decimal(str(high)) + Decimal(str(low))) / 2
-                for day, high, low in zip(daily["time"], daily["temperature_2m_max"], daily["temperature_2m_min"])
-                if high is not None and low is not None}
-    except (OSError, ValueError, KeyError, TypeError):
-        print("Az időjárási adatok nem érhetők el; a riport hőmérséklet nélkül készül.", file=sys.stderr)
+        return fetch_temperatures(*request)
+    except WEATHER_ERRORS as exc:
+        print(f"Az időjárási adatok nem érhetők el ({weather_failure(exc)}); a riport hőmérséklet nélkül készül.",
+              file=sys.stderr)
         return {}
 
 
@@ -1360,7 +1392,7 @@ def read_hourly(path):
     return hourly
 
 
-def load_report(output, location=None):
+def load_report(output, location=None, weather=None):
     candidates = sorted(Path(output).glob("*/summary.json"))
     summary_path = candidates[-1] if candidates else None
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path else {}
@@ -1374,8 +1406,8 @@ def load_report(output, location=None):
     timezone = summary.get("local_timezone", "Europe/Budapest")
     generated_at = datetime.now(ZoneInfo(timezone))
     report_date = generated_at.date()
-    temperatures = (daily_temperatures(*location, report_date - timedelta(days=SIGNATURE_WINDOW),
-                                       report_date + timedelta(days=FORECAST_DAYS - 1), timezone)
+    temperatures = ((weather or daily_temperatures)(*location, report_date - timedelta(days=SIGNATURE_WINDOW),
+                                                    report_date + timedelta(days=FORECAST_DAYS - 1), timezone)
                     if location and rows else {})
     hourly = read_hourly(summary_path.parent / "energy_hourly.csv" if summary_path else None)
     stats = daily_statistics(rows, report_date, temperatures, hourly)

@@ -7,7 +7,9 @@ import shutil
 import threading
 import unittest
 from datetime import date, timedelta
+from decimal import Decimal
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 import dashboard
 import send_energy_email as mail
@@ -125,6 +127,26 @@ class DashboardTests(unittest.TestCase):
         self.board.refresh()
         self.assertIs(self.board.page, good)
         self.assertIn("sikertelen", self.request("/")[1].decode("utf-8"))
+
+    def test_failed_weather_keeps_previous_temperatures_and_names_the_cause(self):
+        self.board.location = (47.5, 19.04)
+        today = date.today()
+        temperatures = {today + timedelta(days=offset): Decimal(offset % 9) for offset in range(-91, 7)}
+        with patch.object(mail, "fetch_temperatures", side_effect=OSError("offline")):
+            self.board.refresh()
+            page = self.request("/")[1].decode("utf-8")
+            self.assertIn("nem frissíthetők (OSError); az időjárási diagramok hiányoznak.", page)
+            self.assertNotIn("Open-Meteo.com (CC", page)
+        with patch.object(mail, "fetch_temperatures", return_value=temperatures):
+            self.board.refresh()
+            page = self.request("/")[1].decode("utf-8")
+            self.assertNotIn("nem frissíthetők", page)
+            self.assertIn("Open-Meteo.com (CC", page)
+        with patch.object(mail, "fetch_temperatures", side_effect=OSError("offline")):
+            self.board.refresh()
+            page = self.request("/")[1].decode("utf-8")
+            self.assertIn("nem frissíthetők (OSError); a korábbi hőmérsékletek látszanak.", page)
+            self.assertIn("Open-Meteo.com (CC", page)
 
     def test_manual_refresh_is_rate_limited(self):
         self.board.attempted = dashboard.time.monotonic()
