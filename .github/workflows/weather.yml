@@ -1,0 +1,56 @@
+name: Dashboard napi időjárása
+
+# Open-Meteo often rejects Render's shared address (HTTP 429), so the temperatures are fetched here
+# once a day and handed to the dashboard, which uses them whenever its own request fails.
+on:
+  schedule:
+    - cron: "10 4 * * *"
+      timezone: "Europe/Budapest"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-dashboard
+  cancel-in-progress: false
+
+jobs:
+  weather:
+    name: Hőmérsékletek átadása a Rendernek
+    if: ${{ vars.WEATHER_LATITUDE != '' && vars.WEATHER_LONGITUDE != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Forrás letöltése
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, Node.js 24
+        with:
+          persist-credentials: false
+      - name: Python telepítése
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6, Node.js 24
+        with:
+          python-version: "3.x"
+      - name: Hőmérsékletek lekérése és átadása
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          WEATHER_LATITUDE: ${{ vars.WEATHER_LATITUDE }}
+          WEATHER_LONGITUDE: ${{ vars.WEATHER_LONGITUDE }}
+          SERVICE_NAME: aux-stat-dashboard
+          PYTHONUTF8: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$RENDER_API_KEY" ] || { echo "::error::Hiányzó secret: RENDER_API_KEY."; exit 1; }
+          temperatures=$(python weather_update.py)
+
+          api() {
+            curl -sS --fail -X "$1" "https://api.render.com/v1$2" -H "Authorization: Bearer $RENDER_API_KEY" \
+              -H "Accept: application/json" -H "Content-Type: application/json" ${3:+--data-binary "$3"}
+          }
+          service=$(api GET "/services?name=$SERVICE_NAME&limit=20" | jq -r --arg name "$SERVICE_NAME" \
+            '[.[].service | select(.name == $name)][0].id // empty')
+          [ -n "$service" ] || { echo "::error::Nincs $SERVICE_NAME szolgáltatás; előbb a Render dashboard beállítása kell."; exit 1; }
+          api PUT "/services/$service/env-vars/WEATHER_TEMPERATURES" \
+            "$(jq -cn --arg value "$temperatures" '{value: $value}')" >/dev/null
+          api POST "/services/$service/deploys" '{"clearCache": "do_not_clear"}' >/dev/null
+          echo "$(jq length <<<"$temperatures") nap hőmérséklete átadva; új telepítés elindult."

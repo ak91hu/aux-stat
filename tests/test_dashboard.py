@@ -1,6 +1,8 @@
 import base64
+import contextlib
 import hashlib
 import http.client
+import io
 import json
 import re
 import shutil
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 import dashboard
 import send_energy_email as mail
+import weather_update
 from test_email import daily_rows, write_output
 
 
@@ -145,8 +148,40 @@ class DashboardTests(unittest.TestCase):
         with patch.object(mail, "fetch_temperatures", side_effect=OSError("offline")):
             self.board.refresh()
             page = self.request("/")[1].decode("utf-8")
+            self.assertNotIn("nem frissíthetők", page)
+            self.assertIn("Open-Meteo.com (CC", page)
+            del self.board.temperatures[max(temperatures)]
+            self.board.refresh()
+            page = self.request("/")[1].decode("utf-8")
             self.assertIn("nem frissíthetők (OSError); a korábbi hőmérsékletek látszanak.", page)
             self.assertIn("Open-Meteo.com (CC", page)
+
+    def test_temperatures_of_the_daily_workflow_replace_a_rejected_request(self):
+        location = {"WEATHER_LATITUDE": "47.5", "WEATHER_LONGITUDE": "19.04"}
+        fetched = lambda latitude, longitude, first, last, timezone: {
+            first + timedelta(days=offset): Decimal(offset % 9) / 2 for offset in range((last - first).days + 1)}
+        with patch.object(mail, "fetch_temperatures", side_effect=fetched), patch.dict("os.environ", location), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(weather_update.main(), 0)
+        self.board = dashboard.Dashboard({**location, "WEATHER_TEMPERATURES": printed.getvalue()}, fetch=fake_fetch())
+        self.addCleanup(shutil.rmtree, self.board.workdir, True)
+        self.assertEqual(len(self.board.temperatures), 100)
+        with patch.object(mail, "fetch_temperatures", side_effect=OSError("offline")):
+            self.board.refresh()
+        self.assertIn("Open-Meteo.com (CC", self.board.page)
+        self.assertNotIn("nem frissíthetők", self.board.banner())
+        for value in ("x", "[1]", '{"2026-12-31": "x"}', '{"x": "1"}'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(dashboard.provided_temperatures({"WEATHER_TEMPERATURES": value}), {})
+
+    def test_weather_update_fails_without_printing_temperatures(self):
+        location = {"WEATHER_LATITUDE": "47.5", "WEATHER_LONGITUDE": "19.04"}
+        with patch.object(mail, "fetch_temperatures", side_effect=OSError("offline")), \
+                contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()):
+            for environment in (location, {"WEATHER_LATITUDE": "", "WEATHER_LONGITUDE": ""}):
+                with patch.dict("os.environ", environment):
+                    self.assertEqual(weather_update.main(), 1)
+        self.assertEqual(printed.getvalue(), "")
 
     def test_manual_refresh_is_rate_limited(self):
         self.board.attempted = dashboard.time.monotonic()

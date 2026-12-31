@@ -11,7 +11,8 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -235,6 +236,16 @@ def run_probe(output):
         return 1
 
 
+def provided_temperatures(environment):
+    """Temperatures from the daily weather workflow, for when this server's own requests are rejected."""
+    try:
+        return {date.fromisoformat(day): Decimal(value)
+                for day, value in json.loads(environment.get("WEATHER_TEMPERATURES") or "{}").items()}
+    except (ValueError, TypeError, AttributeError, InvalidOperation):
+        print("Érvénytelen WEATHER_TEMPERATURES; a dashboard nem használja.", file=sys.stderr)
+        return {}
+
+
 class Dashboard:
     def __init__(self, environment, fetch=run_probe):
         self.price, self.location = mail.report_settings(environment)
@@ -246,7 +257,8 @@ class Dashboard:
         self.attempted = None  # monotonic time of the last fetch; None until the first one
         self.refreshing = False
         self.failed = self.good = False
-        self.temperatures, self.weather_error = {}, None  # last good weather, cause of the latest failure
+        self.temperatures = provided_temperatures(environment)  # replaced by each successful request
+        self.weather_error = None  # cause of the failure while the temperatures do not cover the forecast
 
     def stale(self):
         return self.attempted is None or time.monotonic() - self.attempted >= self.interval
@@ -290,8 +302,9 @@ class Dashboard:
         try:
             self.temperatures, self.weather_error = mail.fetch_temperatures(*request), None
         except mail.WEATHER_ERRORS as exc:
-            self.weather_error = mail.weather_failure(exc)
-            print(f"Az időjárási adatok nem érhetők el ({self.weather_error}).", file=sys.stderr)
+            cause, last = mail.weather_failure(exc), request[3]
+            self.weather_error = None if last in self.temperatures else cause
+            print(f"Az időjárási adatok nem érhetők el ({cause}).", file=sys.stderr)
         return self.temperatures
 
     def render(self, output):

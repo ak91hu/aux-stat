@@ -203,6 +203,13 @@ Beállítás egyszer, a GitHub-secretek újragépelése nélkül:
    időjárás-változókat. Később futtatva frissíti ezeket, és újratelepít. A futás
    összegzése mutatja a dashboard címét.
 
+A **Dashboard napi időjárása** workflow minden nap 4:10-kor (magyar idő szerint) lekéri a
+hőmérsékleteket, átadja a Rendernek a `WEATHER_TEMPERATURES` változóban, és
+újratelepíti a dashboardot. Erre azért van szükség, mert az Open-Meteo napi kerete
+a Render közösen használt címén gyakran betelik; a dashboard akkor használja, amikor a
+saját lekérése nem sikerül. Időjárás-változók nélkül a workflow kimarad. A **Render
+dashboard beállítása** törli ezt a változót, ezért utána indítsd el ezt is kézzel.
+
 Kézi beállítás a Render felületén, a `render.yaml` alapján:
 
 1. [Render](https://dashboard.render.com/) → **New → Blueprint**, kapcsold össze
@@ -225,7 +232,7 @@ megnyitás kb. egy percig ébreszti, majd 1–2 percig tölti le a teljes idősz
 memóriában és ideiglenes könyvtárban vannak, újraindításkor újra lekéri őket.
 Sikertelen lekérésnél a korábbi adatok maradnak. Ez az időjárásra is igaz: ha az
 Open-Meteo nem válaszol, az utolsó sikeres hőmérsékletek látszanak, a hiba oka pedig
-a lap tetején és a naplóban olvasható. A `main` ágra küldött push
+a naplóban, elavult hőmérsékleteknél a lap tetején is olvasható. A `main` ágra küldött push
 után a Render automatikusan újratelepít. Helyben: `python dashboard.py`,
 majd http://localhost:8000/.
 
