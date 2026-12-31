@@ -49,8 +49,13 @@ def build_at(now, temp, **options):
         return mail.build_message(temp, "sender@example.com", "recipient@example.com", **options)
 
 
+def spaced(html):
+    """The report keeps numbers and units together with &nbsp;; the assertions read it as plain text."""
+    return html.replace("&nbsp;", " ")
+
+
 def html_of(message):
-    return message.get_body(preferencelist=("html",)).get_content()
+    return spaced(message.get_body(preferencelist=("html",)).get_content())
 
 
 def plain_of(message):
@@ -103,7 +108,7 @@ class EmailTests(unittest.TestCase):
         self.assertEqual(attachments[0].get_payload(decode=True), csv_bytes)
         parsed = BytesParser(policy=default).parsebytes(message.as_bytes())
         self.assertEqual(str(parsed["Subject"]), "AUX Aura energiariport • szept. 24–30.: 1,00 kWh • összesen: 1,50 kWh")
-        html = parsed.get_body(preferencelist=("html",)).get_content()
+        html = html_of(parsed)
         self.assertIn("1,50 kWh", html)
         self.assertIn("Napi medián", html)
         self.assertNotIn("https://github.com", html)
@@ -298,8 +303,8 @@ class EmailTests(unittest.TestCase):
         rows[-1] = {**rows[-1], "consumption_kwh": "2"}
         rows[-2] = {**rows[-2], "consumption_kwh": "", "status": "not_queried"}
         generated = datetime(2026, 11, 1, tzinfo=ZoneInfo("Europe/Budapest"))
-        html = mail.html_report(mail.daily_statistics(rows, generated.date()), Decimal(31), None,
-                                {"logo": "logo"}, "success", "", generated)
+        html = spaced(mail.html_report(mail.daily_statistics(rows, generated.date()), Decimal(31), None,
+                                       {"logo": "logo"}, "success", "", generated))
         table = html.split('Legutóbbi 14 nap')[1].split('</tbody></table>')[0]
         self.assertEqual(table.count('<tr><td style="padding:9px'), 14)
         self.assertLess(table.index('okt. 31.'), table.index('okt. 18.'))
@@ -500,8 +505,8 @@ class EmailTests(unittest.TestCase):
         self.assertLess(html.index("Mikor volt bekapcsolva"), html.index("Aktivitási naptár"))
         self.assertLess(html.index("Aktivitási naptár"), html.index("Napi fogyasztás · utolsó"))
         table = html.split('Legutóbbi 14 nap')[1].split('</tbody></table>')[0]
-        self.assertIn("7:00–8:00, 18:00–20:00</span> · 3 óra", table)
-        self.assertIn("0:00–1:00, 23:00–24:00</span> · 2 óra", table)
+        self.assertIn('<b>3 óra</b> · <span style="white-space:nowrap;">7–8</span>, <span style="white-space:nowrap;">18–20</span> óra között', table)
+        self.assertIn('<b>2 óra</b> · <span style="white-space:nowrap;">0–1</span>, <span style="white-space:nowrap;">23–24</span> óra között', table)
         self.assertIn("Egész nap kikapcsolva", table)
         self.assertIn("Bekapcsolt óra:</b>", html)
         self.assertIn("nov. 20., P: 7:00–8:00, 18:00–20:00 (3 óra)", body)
@@ -577,6 +582,38 @@ class EmailTests(unittest.TestCase):
         self.assertEqual((stats["minimum"], stats["records"]["streak"]), (Decimal("0.1"), (11, date(2026, 11, 18))))
         self.assertEqual(mail.on_ranges(stats["hours"][date(2026, 11, 21)]), "")
         self.assertIn("nem ment a klíma", mail.key_tiles(stats, None)[0][3])
+
+    def test_further_statistics(self):
+        report_date = date(2026, 11, 23)  # Monday
+        rows = daily_rows(report_date - timedelta(days=60), report_date - timedelta(days=31), "2") \
+            + daily_rows(report_date - timedelta(days=30), report_date - timedelta(days=1), "3")
+        rows[-1] = {**rows[-1], "consumption_kwh": "9"}
+        rows[-2] = {**rows[-2], "consumption_kwh": "0.03"}
+        hourly = {report_date - timedelta(days=back): [None] * 24 for back in range(1, 15)}
+        for hour in (22, 23):
+            hourly[report_date - timedelta(days=5)][hour] = Decimal(1)
+        for hour in (0, 1, 8):
+            hourly[report_date - timedelta(days=4)][hour] = Decimal(1)
+        temperatures = {report_date - timedelta(days=back): Decimal(back) for back in range(1, 40)}
+        stats = mail.daily_statistics(rows, report_date, temperatures, hourly)
+        self.assertEqual((stats["earlier_average"], stats["average"]), (2, Decimal("93.03") / 30))
+        self.assertEqual((stats["day_bands"], stats["over_quota_days"]), ([1, 0, 28, 0, 1], 1))
+        self.assertEqual(stats["coldest_day"], date(2026, 11, 22))
+        # The run goes on over midnight and is one start; the evening hour is the second.
+        self.assertEqual(stats["longest_run"], (4, date(2026, 11, 19), 2))
+        self.assertEqual((stats["daily_on_hours"], stats["daily_starts"]), (5 / 14, 2 / 14))
+        extra = {label: value for label, value, _ in mail.extra_rows(stats, None)}
+        self.assertEqual((extra["30 napos átlag változása"], extra["Napok a napi keret felett"], extra["Leghosszabb egyhuzamban"]),
+                         ("+55%", "1 nap", "4 óra"))
+        self.assertNotIn("Napok a napi keret felett", [label for label, *_ in mail.extra_rows(stats, Decimal(40))])
+        self.assertIsNone(mail.daily_statistics(rows[6:], report_date)["earlier_average"])
+        empty = mail.daily_statistics([], report_date)
+        self.assertEqual((mail.extra_rows(empty, None), mail.band_rows(empty)), ([], []))
+
+    def test_numbers_never_break_away_from_their_units(self):
+        self.assertEqual(mail.keep_together("kb. +6,6 kWh ≈ 23 Ft, <b>28</b> napon, dec. 29."),
+                         "kb.&nbsp;+6,6&nbsp;kWh ≈&nbsp;23&nbsp;Ft, <b>28</b>&nbsp;napon, dec.&nbsp;29.")
+        self.assertEqual(mail.keep_together('<b>1,5</b> <span style="x">kWh</span>'), '<b>1,5</b>&nbsp;<span style="x">kWh</span>')
 
     def test_upright_columns_scale_to_the_largest_value(self):
         html = mail.columns([Decimal(0), Decimal(1), Decimal(2), None], ["a", "b"], "#123456", 50)

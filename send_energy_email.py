@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import re
 import smtplib
 import ssl
 import sys
@@ -79,9 +80,11 @@ WEEKDAYS = ("H", "K", "Sze", "Cs", "P", "Szo", "V")
 WEEKDAY_ON = ("hétfőn", "kedden", "szerdán", "csütörtökön", "pénteken", "szombaton", "vasárnap")
 DAYPARTS = (("éjjel (0–6 óra)", 0), ("délelőtt (6–12 óra)", 6), ("délután (12–18 óra)", 12), ("este (18–24 óra)", 18))
 TRIGGERS = {"schedule": "ütemezett indítás", "workflow_dispatch": "kézi indítás"}
-H2 = f"margin:0 0 6px;font-size:18px;line-height:1.3;color:{INK};"
-MUTED = f"margin:10px 0 0;font-size:12px;color:{SECONDARY};line-height:1.6;"
-SMALL = f"font-size:11px;color:{SECONDARY};line-height:1.6;"
+H2 = f"margin:0 0 8px;font-size:19px;line-height:1.3;color:{INK};"
+MUTED = f"margin:12px 0 0;font-size:13px;color:{SECONDARY};line-height:1.6;"
+SMALL = f"font-size:12px;color:{SECONDARY};line-height:1.6;"
+# Pictures shrink to about 300 px on a phone, so they are drawn at that size: 1 pt of text is about 1 px there.
+CHART_WIDTH, CHART_FONT = 4.2, 9.5
 
 
 def measurement(row):
@@ -383,6 +386,32 @@ def daily_statistics(rows, report_date, temperatures=None, hourly=None):
         typical = sum(value for *_, value in forecast) / len(forecast) if forecast else week_total / 7
         projection = month_total + sum(ahead) + typical * (remaining - len(ahead))
 
+    # Two 30-day averages are comparable only when nearly every day of both was measured.
+    earlier = [value for day, value in reported.items() if window_first - timedelta(days=30) <= day < window_first]
+    earlier_average = sum(earlier) / len(earlier) if len(earlier) >= 25 and len(window) >= 25 else None
+    recent_days = [(day, value) for day, value in reported.items() if day >= report_date - timedelta(days=56)]
+    workdays = [value for day, value in recent_days if day.weekday() < 5]
+    weekends = [value for day, value in recent_days if day.weekday() >= 5]
+    day_bands = [0] * len(LEVELS)
+    for value in window.values():
+        day_bands[level(value if value >= STANDBY else Decimal(0), DAY_LIMITS)] += 1
+    with_weather = [day for day in reported if day in temperatures]
+    coldest = min(with_weather, key=temperatures.get, default=None)
+
+    starts, run, longest_run, previous_day = 0, 0, None, None
+    for day in sorted(hours):
+        if previous_day != day - timedelta(days=1):
+            run = 0
+        for hour, value in enumerate(hours[day]):
+            if value > 0 and on_hours(hours[day]):
+                starts += run == 0
+                run += 1
+                if longest_run is None or run >= longest_run[0]:
+                    longest_run = (run, day, hour + 1)
+            else:
+                run = 0
+        previous_day = day
+
     streak, longest = 0, None
     for day in sorted(reported):
         streak = (streak + 1 if day - timedelta(days=1) in reported else 1) if reported[day] >= STANDBY else 0
@@ -444,6 +473,14 @@ def daily_statistics(rows, report_date, temperatures=None, hourly=None):
         "dayparts": [(name, sum(hour_profile[first:first + 6]) / sum(hour_profile)) for name, first in DAYPARTS]
                     if any(hour_profile) else [],
         "weekdays": weekdays, "projection": projection, "projection_days": remaining, "records": records,
+        "total_average": sum(reported.values()) / len(reported) if reported else None,
+        "earlier_average": earlier_average,
+        "workday_average": sum(workdays) / len(workdays) if workdays else None,
+        "weekend_average": sum(weekends) / len(weekends) if weekends else None,
+        "day_bands": day_bands, "over_quota_days": sum(value > QUOTA_DAILY for value in window.values()),
+        "coldest_day": coldest,
+        "daily_on_hours": hours_on / len(measured_hours) if measured_hours else None,
+        "daily_starts": starts / len(measured_hours) if measured_hours else None, "longest_run": longest_run,
     }
 
 
@@ -588,13 +625,11 @@ def chart_png(stats):
     """Render locally: the email never needs a public chart URL or external service."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.lines import Line2D
-    from matplotlib.patches import Patch
 
     days, known, reported, temperatures = chart_days(stats), stats["known"], stats["reported"], stats["temperatures"]
     weather = [float(temperatures[day]) if day in temperatures else float("nan") for day in days]
     has_weather = any(day in temperatures for day in days)
-    figure = Figure(figsize=(6, 3.9 if has_weather else 3.0), dpi=200, facecolor="white")
+    figure = Figure(figsize=(CHART_WIDTH, 3.9 if has_weather else 2.8), dpi=288, facecolor="white")
     FigureCanvasAgg(figure)
     if has_weather:
         axis, temperature_axis = figure.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": (3, 1.1)})
@@ -619,42 +654,45 @@ def chart_png(stats):
         axis.axhline(float(stats["average"]), color=SECONDARY, linewidth=1, linestyle=(0, (4, 3)), zorder=2)
     peak = max((day for day in days if day in reported), key=lambda day: reported[day], default=None)
     if peak is not None and reported[peak] > 0:
-        axis.annotate(display_number(reported[peak]), ((peak - days[0]).days, float(reported[peak])), xytext=(0, 2),
-                      textcoords="offset points", ha="center", va="bottom", fontsize=7.5, color=INK, fontweight="bold")
-    axis.set_ylim(0, max(values + [value for value in rolling if value == value] + [0.8]) * 1.25)
+        index = (peak - days[0]).days
+        # Above the average line too, and away from the picture's edge, so nothing runs through the number.
+        nearby = [value for value in rolling[max(0, index - 2):index + 3] + [float(stats["average"] or 0)] if value == value]
+        value_label(axis, display_number(reported[peak]), min(max(index, 1.5), max(1.5, len(days) - 2.5)),
+                    max(float(reported[peak]), *nearby))
+    axis.set_ylim(0, max(values + [value for value in rolling if value == value] + [0.8]) * 1.14)
     axis.set_xlim(-0.6, len(days) - 0.4)
-    axis.set_ylabel("kWh/nap", color=SECONDARY, fontsize=8)
+    axis.set_ylabel("kWh/nap", color=SECONDARY, fontsize=CHART_FONT)
     ticks = [(stats["report_date"] - timedelta(days=7 * week) - days[0]).days for week in range(5, 0, -1)]
     ticks = [tick for tick in ticks if 0 <= tick < len(days)]
     panels[-1].set_xticks(ticks, [hu_date(days[tick]) for tick in ticks])
-    legend = [Patch(color=LEVELS[2], label="Napi fogyasztás"), Patch(color=BRAND, label="Utolsó 7 nap"),
-              Line2D([], [], color=INK, linewidth=1.8, label="7 napos átlag")]
-    if stats["average"] is not None:
-        legend.append(Line2D([], [], color=SECONDARY, linewidth=1, linestyle=(0, (4, 3)), label="30 napos átlag"))
-    if any(day not in known for day in days):
-        legend.append(Line2D([], [], marker="x", linestyle="none", color="#94a3b8", label="Hiányzó adat"))
-    axis.legend(handles=legend, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(legend), frameon=False,
-                fontsize=7, handlelength=1.4, columnspacing=1.0, labelcolor=TEXT)
     if temperature_axis is not None:
         temperature_axis.plot(range(len(days)), weather, color=SECONDARY, linewidth=1.5, marker="o", markersize=2.5)
-        temperature_axis.set_ylabel("°C", color=SECONDARY, fontsize=8)
-        temperature_axis.text(0.005, 0.95, "Napi átlaghőmérséklet", transform=temperature_axis.transAxes,
-                              ha="left", va="top", fontsize=7, color=SECONDARY)
+        temperature_axis.set_ylabel("°C", color=SECONDARY, fontsize=CHART_FONT)
         low, high = min(value for value in weather if value == value), max(value for value in weather if value == value)
-        temperature_axis.set_ylim(low - 2, high + 4)
+        temperature_axis.set_ylim(low - 2, high + 2)
     for panel in panels:
         style_axis(panel)
     figure.tight_layout(pad=0.6)
     return png(figure)
 
 
+def value_label(axis, text, x, y):
+    from matplotlib.patheffects import withStroke
+
+    axis.annotate(text, (x, y), xytext=(0, 4), textcoords="offset points", ha="center", va="bottom", fontsize=CHART_FONT,
+                  color=INK, fontweight="bold", zorder=6, path_effects=[withStroke(linewidth=3, foreground="white")])
+
+
 def style_axis(panel, grid="y"):
+    from matplotlib.ticker import MaxNLocator
+
+    panel.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
     panel.grid(axis=grid, color=LINE, linewidth=0.6, zorder=0)
     panel.set_axisbelow(True)
     for side in ("top", "right", "left"):
         panel.spines[side].set_visible(False)
     panel.spines["bottom"].set_color("#cbd5e1")
-    panel.tick_params(colors=SECONDARY, labelsize=7.5, length=0)
+    panel.tick_params(colors=SECONDARY, labelsize=CHART_FONT, length=0)
 
 
 def png(figure):
@@ -673,8 +711,6 @@ def weather_png(stats):
     """Each week's total against what the unit usually uses in that week's weather; the dashed bar is the forecast."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.lines import Line2D
-    from matplotlib.patches import Patch
 
     weeks, forecast = list(stats["weather_weeks"]), stats["forecast"]
     measured = len(weeks)
@@ -683,7 +719,7 @@ def weather_png(stats):
                       sum(temperature for _, temperature, _ in forecast) / len(forecast)))
     margin = Z80 * stats["signature"]["rmse"] * 7 ** 0.5
     last_week = stats["report_date"] - timedelta(days=7)
-    figure = Figure(figsize=(6, 3.4), dpi=200, facecolor="white")
+    figure = Figure(figsize=(CHART_WIDTH, 3.0), dpi=288, facecolor="white")
     FigureCanvasAgg(figure)
     axis = figure.subplots()
     top = 0.0
@@ -702,56 +738,48 @@ def weather_png(stats):
             axis.plot(index, 0, marker="x", color="#94a3b8", markersize=5, markeredgewidth=1.5, clip_on=False, zorder=4)
         axis.hlines(expected, index - 0.38, index + 0.38, color=INK, linewidth=2, zorder=3)
         top = max(top, height, expected + margin)
-        if first == last_week or index >= measured:
-            axis.annotate(display_number(height, 1), (index, max(height, expected + margin)), xytext=(0, 2),
-                          textcoords="offset points", ha="center", va="bottom", fontsize=7.5, color=INK, fontweight="bold")
-    axis.set_xticks(range(len(weeks)), [f"{MONTHS[first.month - 1]}\n{first.day}.\n{display_celsius(temperature)[:-3]}°"
-                                        for first, _, _, temperature in weeks])
+        if first == last_week:
+            value_label(axis, display_number(height, 1), index, max(height, expected + margin))
+    # Every second week is named; neighbouring dates would run into each other.
+    named = range((measured - 1) % 2, len(weeks), 2)
+    axis.set_xticks(named, [f"{MONTHS[weeks[index][0].month - 1]}\n{weeks[index][0].day}.\n{str(round(weeks[index][3])).replace('-', '−')}°"
+                            for index in named])
     axis.set_xlim(-0.6, len(weeks) - 0.4)
-    axis.set_ylim(0, top * 1.18)
-    axis.set_ylabel("kWh/hét", color=SECONDARY, fontsize=8)
-    legend = [Patch(color=LEVELS[2], label="Heti fogyasztás"), Patch(color=BRAND, label="Utolsó 7 nap"),
-              Line2D([], [], color=INK, linewidth=2, label="Ilyen időben szokásos"),
-              Patch(color=LEVELS[0], label="Szokásos ingadozás")]
-    if forecast:
-        legend.append(Patch(facecolor="white", edgecolor=BRAND, linestyle=(0, (3, 2)), label="Előrejelzés"))
-    if any(actual is None for _, actual, _, _ in weeks[:measured]):
-        legend.append(Line2D([], [], marker="x", linestyle="none", color="#94a3b8", label="Hiányos hét"))
-    axis.legend(handles=legend, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False,
-                fontsize=7, handlelength=1.3, columnspacing=1.4, labelcolor=TEXT)
+    axis.set_ylim(0, top * 1.12)
+    axis.set_ylabel("kWh/hét", color=SECONDARY, fontsize=CHART_FONT)
     style_axis(axis)
     figure.tight_layout(pad=0.6)
     return png(figure)
 
 
-def grid_png(cells, columns, rows, row_labels, column_labels, left, right_labels=None, right=0.3):
-    """Rounded cells in the style of a GitHub contribution graph; None has no data, BLANK is outside the record."""
+def grid_png(cells, columns, rows, row_labels, column_labels, left, row_height=1.0):
+    """Rounded cells in the style of a GitHub contribution graph; None has no data, BLANK is outside the record.
+
+    column_labels maps (column, row) to the text above that cell.
+    """
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.collections import PatchCollection
     from matplotlib.patches import FancyBboxPatch
 
-    top = 1.6
-    figure = Figure(figsize=(6, 6 * (rows + top + 0.1) / (left + columns + right)), dpi=200, facecolor="white")
+    top, width = 1.7, left + columns + 0.2
+    figure = Figure(figsize=(CHART_WIDTH, CHART_WIDTH * (rows * row_height + top + 0.1) / width), dpi=288, facecolor="white")
     FigureCanvasAgg(figure)
     axis = figure.add_axes((0, 0, 1, 1))
     axis.set_axis_off()
-    axis.set_xlim(-left, columns + right)
-    axis.set_ylim(rows + 0.1, -top)
+    axis.set_xlim(-left, columns + 0.2)
+    axis.set_ylim(rows * row_height + 0.1, -top)
     squares = []
     for (column, row), value in cells.items():
         fill, edge = (("white", EMPTY_EDGE) if value is None else ("white", "#e6ebf1") if value == BLANK
                       else (LEVELS[value], "none"))
-        squares.append(FancyBboxPatch((column + 0.1, row + 0.1), 0.8, 0.8, boxstyle="round,pad=0,rounding_size=0.15",
-                                      linewidth=0.7, facecolor=fill, edgecolor=edge))
+        squares.append(FancyBboxPatch((column + 0.1, row * row_height + 0.1), 0.8, row_height - 0.2,
+                                      boxstyle="round,pad=0,rounding_size=0.15", linewidth=0.7, facecolor=fill, edgecolor=edge))
     axis.add_collection(PatchCollection(squares, match_original=True), autolim=False)
     for row, label in row_labels.items():
-        axis.text(-0.25, row + 0.5, label, ha="right", va="center", fontsize=7.5, color=SECONDARY)
-    for column, label in column_labels.items():
-        axis.text(column + 0.1, -0.3, label, ha="left", va="bottom", fontsize=7.5, color=SECONDARY)
-    for row, (strong, light) in (right_labels or {}).items():
-        axis.text(columns + 0.4, row + 0.5, strong, ha="left", va="center", fontsize=7.5, color=INK, fontweight="bold")
-        axis.text(columns + right - 0.1, row + 0.5, light, ha="right", va="center", fontsize=7.5, color=SECONDARY)
+        axis.text(-0.3, (row + 0.5) * row_height, label, ha="right", va="center", fontsize=CHART_FONT, color=SECONDARY)
+    for (column, row), label in column_labels.items():
+        axis.text(column + 0.1, row * row_height - 0.3, label, ha="left", va="bottom", fontsize=CHART_FONT, color=SECONDARY)
     return png(figure)
 
 
@@ -760,39 +788,74 @@ def calendar_start(stats):
 
 
 def calendar_png(stats):
+    """Two half-years under each other, so the month names have room; the older half only if it has data."""
     start, yesterday = calendar_start(stats), stats["yesterday"]
-    cells, months = {}, {}
-    for offset in range((yesterday - start).days + 1):
+    half, gap = 26, 9
+    skipped = half if stats["first_day"] >= start + timedelta(days=7 * half) else 0
+    cells, months, weekdays = {}, {}, {}
+
+    def place(column):
+        return (column, 0) if column < half and not skipped else (column - half, 0 if skipped else gap)
+
+    for offset in range(7 * skipped, (yesterday - start).days + 1):
         day = start + timedelta(days=offset)
         value = stats["known"].get(day)
         used = Decimal(0) if value is not None and value < STANDBY else value
-        cells[(offset // 7, day.weekday())] = level(used, DAY_LIMITS) if day >= stats["first_day"] else BLANK
+        column, row = place(offset // 7)
+        cells[(column, row + day.weekday())] = level(used, DAY_LIMITS) if day >= stats["first_day"] else BLANK
+        weekdays.update({row: "H", row + 2: "Sze", row + 4: "P"})
         if day.day == 1:
-            months[(offset + 6) // 7] = MONTHS[day.month - 1]
-    return grid_png(cells, 53, 7, {0: "H", 2: "Sze", 4: "P"}, {column: label for column, label in months.items() if column < 52},
-                    2.2)
+            column, row = place((offset + 6) // 7)
+            if column < half - 1:
+                months[(column, row)] = MONTHS[day.month - 1]
+    return grid_png(cells, half + 1, 7 if skipped else gap + 7, weekdays, months, 2.6)
 
 
 def hours_png(stats):
-    cells, right = {}, {}
+    cells = {}
     for row, day in enumerate(stats["recent"]):
         hours = stats["hours"].get(day)
         for hour in range(24):
             cells[(hour, row)] = level(hours[hour] if on_hours(hours) else Decimal(0), HOUR_LIMITS) if hours else None
-        right[row] = ((f"{on_hours(hours)} óra", f"{display_number(stats['known'].get(day))} kWh") if hours
-                      else ("nincs adat", ""))
     return grid_png(cells, 24, len(stats["recent"]), {row: hu_date(day, weekday=True) for row, day in enumerate(stats["recent"])},
-                    {hour: f"{hour}:00" for hour in range(0, 24, 3)}, 5.6, right, 6.6)
+                    {(hour, 0): f"{hour}:00" for hour in range(0, 24, 6)}, 7.4, 1.5)
+
+
+def legend_items(items):
+    """Legends are text in the email, not part of the picture, so they stay readable when the picture shrinks."""
+    marks = {"box": "width:11px;height:11px;border-radius:3px;border:1px solid {1};background:{0};",
+             "line": "width:16px;height:3px;background:{0};", "dash": "width:16px;height:0;border-top:2px dashed {0};",
+             "frame": "width:11px;height:11px;border:1px dashed {0};"}
+    parts = []
+    for kind, color, label, *edge in items:
+        mark = (f'<b style="color:{color};">×</b>' if kind == "cross" else
+                f'<span style="display:inline-block;{marks[kind].format(color, edge[0] if edge else color)}'
+                f'vertical-align:middle;font-size:0;line-height:0;">&nbsp;</span>')
+        parts.append(f'<span style="white-space:nowrap;">{mark}&nbsp;{escape(label)}</span>')
+    return f'<p style="margin:10px 0 0;{SMALL}line-height:1.9;">{" &nbsp; ".join(parts)}</p>'
 
 
 def legend_html(labels):
-    items = []
-    for index, label in enumerate(labels):
-        fill, edge = (LEVELS[index], LEVELS[index]) if index < len(LEVELS) else ("#ffffff", EMPTY_EDGE)
-        items.append(f'<span style="white-space:nowrap;"><span style="display:inline-block;width:10px;height:10px;'
-                     f'border:1px solid {edge};border-radius:3px;background:{fill};vertical-align:middle;font-size:0;'
-                     f'line-height:0;">&nbsp;</span>&nbsp;{escape(label)}</span>')
-    return f'<p style="margin:8px 0 0;{SMALL}">{" &nbsp; ".join(items)}</p>'
+    return legend_items([("box", LEVELS[index], label) if index < len(LEVELS) else ("box", "#ffffff", label, EMPTY_EDGE)
+                         for index, label in enumerate(labels)])
+
+
+def bar_rows(rows):
+    """(label, hint, value, value hint, bar): the bar has its own line, so long texts never squeeze the numbers."""
+    return ('<table role="presentation" width="100%" cellspacing="0" cellpadding="0">' + "".join(
+        f'<tr><td valign="top" style="padding:10px 10px 0 0;font-size:14px;line-height:1.5;"><b>{label}</b>'
+        f'{f"""<br><span style="{SMALL}">{hint}</span>""" if hint else ""}</td>'
+        f'<td align="right" valign="top" style="padding:10px 0 0;font-size:15px;line-height:1.5;white-space:nowrap;">{value}'
+        f'{f"""<br><span style="{SMALL}">{value_hint}</span>""" if value_hint else ""}</td></tr>'
+        f'<tr><td colspan="2" style="padding:5px 0 4px;">{drawn}</td></tr>'
+        for label, hint, value, value_hint, drawn in rows) + "</table>")
+
+
+def keep_together(html):
+    """Non-breaking spaces between a number and its unit, and inside dates, so a line never ends between them."""
+    html = re.sub(r"(\d|</b>) (?=(?:<span[^>]*>)?(?:kWh|Ft|óra|nap|napon)\b)", r"\1&nbsp;", html)
+    html = re.sub(r"(≈|\bkb\.) (?=[\d+−<])", r"\1&nbsp;", html)
+    return re.sub(rf"({'|'.join(map(re.escape, MONTHS))}) (?=\d)", r"\1&nbsp;", html)
 
 
 def bar(fraction, color, height=10, start=0):
@@ -822,15 +885,18 @@ def columns(values, labels, color, height=70, captions=None):
 
 
 def tile(title, value, unit, hint, extra=""):
-    return (f'<td width="49%" valign="top" style="padding:14px;border-radius:10px;background:{SURFACE};">'
-            f'<div style="font-size:12px;color:{SECONDARY};line-height:1.5;">{escape(title)}</div>'
-            f'<div style="margin-top:4px;font-size:25px;color:{INK};line-height:1.3;"><b>{value}</b> '
-            f'<span style="font-size:12px;">{unit}</span></div>'
-            f'<div style="margin-top:4px;{SMALL}">{escape(hint)}</div>{extra}</td>')
+    about = '<span style="font-size:14px;">kb.</span> ' if value.startswith("kb. ") else ""
+    return (f'<td width="49%" valign="top" style="padding:14px 12px;border-radius:10px;background:{SURFACE};">'
+            f'<div style="font-size:13px;color:{SECONDARY};line-height:1.5;">{escape(title)}</div>'
+            f'<div style="margin-top:6px;font-size:24px;color:{INK};line-height:1.3;">{about}<b>{value.removeprefix("kb. ")}</b> '
+            f'<span style="font-size:14px;">{unit}</span></div>'
+            f'<div style="margin-top:6px;{SMALL}">{escape(hint)}</div>{extra}</td>')
 
 
 def tile_rows(cells):
     gap = '<td width="2%" style="font-size:0;line-height:0;">&nbsp;</td>'
+    if len(cells) % 2:
+        cells = [*cells[:-1], cells[-1].replace('width="49%"', 'colspan="3"', 1)]
     rows = [f'<tr>{gap.join(cells[index:index + 2])}</tr>' for index in range(0, len(cells), 2)]
     return ('<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tbody>'
             + '<tr><td colspan="3" height="8" style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>'.join(rows)
@@ -839,7 +905,7 @@ def tile_rows(cells):
 
 def card(title, body, lead=""):
     """One white section of the email: title, the finding in one sentence, then the details."""
-    lead = f'<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:{TEXT};">{lead}</p>' if lead else ""
+    lead = f'<p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:{TEXT};">{lead}</p>' if lead else ""
     return (f'<tr><td style="padding:0 0 12px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
             f'style="background:#ffffff;border-radius:14px;table-layout:fixed;"><tr><td style="padding:22px 20px;">'
             f'<h2 style="{H2}">{title}</h2>{lead}{body}</td></tr></table></td></tr>')
@@ -847,9 +913,9 @@ def card(title, body, lead=""):
 
 def value_rows(rows):
     return ('<table role="presentation" width="100%" cellspacing="0" cellpadding="0">' + "".join(
-        f'<tr><td style="padding:9px 0;border-top:1px solid {LINE};font-size:13px;line-height:1.5;">{escape(label)}<br>'
+        f'<tr><td style="padding:11px 10px 11px 0;border-top:1px solid {LINE};font-size:14px;line-height:1.5;">{escape(label)}<br>'
         f'<span style="{SMALL}">{escape(hint)}</span></td>'
-        f'<td align="right" style="padding:9px 0;border-top:1px solid {LINE};font-size:15px;white-space:nowrap;color:{INK};"><b>{value}</b></td></tr>'
+        f'<td align="right" style="padding:11px 0;border-top:1px solid {LINE};font-size:15px;white-space:nowrap;color:{INK};"><b>{value}</b></td></tr>'
         for label, value, hint in rows) + "</table>")
 
 
@@ -898,6 +964,42 @@ def record_rows(stats):
         days, last = records["streak"]
         rows.append(("Leghosszabb folyamatos használat", f"{days} nap", f"{hu_range(last - timedelta(days=days - 1), last, True)}, minden nap ment"))
     return rows
+
+
+def extra_rows(stats, price):
+    """(label, value, hint) of the further statistics; a row appears only when its data is complete enough."""
+    rows = []
+    if stats["earlier_average"]:
+        change = percent_change(stats["average"], stats["earlier_average"])
+        rows.append(("30 napos átlag változása", f"{signed(change, 0)}%",
+                     f"{display_number(stats['average'])} kWh/nap, az azelőtti 30 napban {display_number(stats['earlier_average'])} kWh/nap"))
+    if stats["total_average"] is not None:
+        rows.append(("Napi átlag a telepítés óta", f"{display_number(stats['total_average'])} kWh",
+                     f"{cost_text(stats['total_average'], price)} naponta"))
+    if stats["workday_average"] is not None and stats["weekend_average"] is not None:
+        rows.append(("Hétköznapi átlag", f"{display_number(stats['workday_average'])} kWh", "hétfőtől péntekig, az utolsó 8 hétből"))
+        change = percent_change(stats["weekend_average"], stats["workday_average"])
+        rows.append(("Hétvégi átlag", f"{display_number(stats['weekend_average'])} kWh", "szombat és vasárnap"
+                     + (f", {signed(change, 0)}% a hétköznapokhoz képest" if change is not None else "")))
+    if stats["window_days"] and not price:
+        rows.append(("Napok a napi keret felett", f"{stats['over_quota_days']} nap",
+                     f"az utolsó 30 napból; ekkor a klíma egymaga többet fogyasztott {display_number(QUOTA_DAILY)} kWh-nál"))
+    if stats["daily_on_hours"] is not None:
+        rows.append(("Napi működési idő", f"{display_number(stats['daily_on_hours'], 1)} óra", "átlagosan, az utolsó 14 napból"))
+        rows.append(("Napi bekapcsolások", display_number(stats["daily_starts"], 1),
+                     "átlagosan, az utolsó 14 napból; egy óránál rövidebb szünet nem látszik"))
+    if stats["longest_run"]:
+        length, day, hour = stats["longest_run"]
+        rows.append(("Leghosszabb egyhuzamban", f"{length} óra", f"az utolsó 14 napból; vége: {hu_date(day, weekday=True)}, {hour}:00"))
+    if day := stats["coldest_day"]:
+        rows.append(("Fogyasztás a leghidegebb napon", f"{display_number(stats['reported'][day])} kWh",
+                     f"{hu_date(day, weekday=True)}, átlagosan {display_celsius(stats['temperatures'][day])}; az utolsó 3 hónapból"))
+    return rows
+
+
+def band_rows(stats):
+    """(label, days) of the last 30 days by daily consumption."""
+    return list(zip(level_labels(DAY_LIMITS, "nem ment", "kWh"), stats["day_bands"])) if stats["window_days"] else []
 
 
 def daypart_line(stats):
@@ -970,12 +1072,12 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
     if stats["today_partial"]:
         since += f'<br>Ma eddig (részleges, a nap még tart): {display_number(stats["today_partial"])} kWh'
     outlook = [line for line in (weather_effect_line(stats), weather_verdict(stats)) if line]
-    outlook = (f'<div style="margin:12px 0 0;font-size:14px;line-height:1.6;color:#dbe7f5;">'
+    outlook = (f'<div style="margin:14px 0 0;font-size:15px;line-height:1.6;color:#dbe7f5;">'
                f'{"<br>".join(escape(line) for line in outlook)}</div>' if outlook else "")
 
     def picture(key, alt):
-        return (f'<img src="{images[key]}" width="600" alt="{alt}" '
-                f'style="display:block;width:100%;max-width:600px;height:auto;margin:4px 0 0;">')
+        return (f'<img src="{images[key]}" width="480" alt="{alt}" '
+                f'style="display:block;width:100%;max-width:480px;height:auto;margin:6px auto 0;">')
 
     sections = []
     if total is None:
@@ -986,26 +1088,23 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
 
     steps = weekly_steps(stats)
     weekly_max = max(end for _, _, _, end, _, _ in steps)
-    step_rows = "".join(
-        f'<tr><td width="38%" style="padding:6px 0;font-size:13px;line-height:1.4;"><b>{label}</b><br>'
-        f'<span style="{SMALL}">{hint}</span></td>'
-        f'<td width="36%" style="padding:6px 8px;">'
-        f'{bar(float(end / weekly_max) if weekly_max else 0, color, 14, max(0.0, float(start / weekly_max)) if weekly_max else 0)}</td>'
-        f'<td width="26%" align="right" style="padding:6px 0;font-size:14px;white-space:nowrap;">{value}</td></tr>'
+    step_rows = bar_rows(
+        (label, hint, value, "",
+         bar(float(end / weekly_max) if weekly_max else 0, color, 12, max(0.0, float(start / weekly_max)) if weekly_max else 0))
         for label, hint, start, end, value, color in steps)
     climate = "<br>".join(escape(line) for line in weather_lines(stats))
-    climate = f'<p style="margin:10px 0 0;font-size:13px;line-height:1.7;color:{TEXT};">{climate}</p>' if climate else ""
+    climate = f'<p style="margin:14px 0 0;font-size:14px;line-height:1.7;color:{TEXT};">{climate}</p>' if climate else ""
     sections.append(card("Heti összehasonlítás",
-                         f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0">{step_rows}</table>{climate}',
+                         step_rows + climate,
                          f'<b style="color:{INK};">{escape(weekly_trend(stats))}</b>'))
 
     if stats["forecast"]:
         forecast_max = max(value for *_, value in stats["forecast"])
         forecast_rows = "".join(
-            f'<tr><td width="28%" style="padding:5px 0;font-size:13px;white-space:nowrap;">{hu_date(day, weekday=True)}</td>'
-            f'<td width="16%" align="right" style="padding:5px 8px;{SMALL}white-space:nowrap;">{display_celsius(temperature)}</td>'
-            f'<td width="32%" style="padding:5px 8px;">{bar(float(value / forecast_max) if forecast_max else 0, LEVELS[3], 10)}</td>'
-            f'<td width="24%" align="right" style="padding:5px 0;font-size:13px;white-space:nowrap;">kb. <b>{display_number(value, 1)}</b> kWh</td></tr>'
+            f'<tr><td style="padding:7px 0;font-size:14px;white-space:nowrap;">{hu_date(day, weekday=True)}</td>'
+            f'<td align="right" style="padding:7px 10px;font-size:13px;color:{SECONDARY};white-space:nowrap;">{display_celsius(temperature)}</td>'
+            f'<td width="40%" style="padding:7px 0;">{bar(float(value / forecast_max) if forecast_max else 0, LEVELS[3], 10)}</td>'
+            f'<td align="right" style="padding:7px 0 7px 10px;font-size:14px;white-space:nowrap;"><b>{display_number(value, 1)}</b> kWh</td></tr>'
             for day, temperature, value in stats["forecast"])
         sections.append(card(
             "Előrejelzés · következő 7 nap",
@@ -1018,22 +1117,29 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
             "Mennyit számít az időjárás?",
             picture("weather", "Oszlopdiagram: heti fogyasztás és az adott hét időjárásában szokásos fogyasztás. "
                                "A számok a kép felett és a heti összehasonlításban szerepelnek.")
-            + f'<p style="{MUTED}">Egy oszlop egy hét, alatta a hét első napja és átlaghőmérséklete. Ha az oszlop teteje a '
+            + legend_items([("box", LEVELS[2], "heti fogyasztás"), ("box", BRAND, "utolsó 7 nap"),
+                            ("line", INK, "ilyen időben szokásos"), ("box", LEVELS[0], "szokásos ingadozás")]
+                           + ([("frame", BRAND, "előrejelzés")] if stats["forecast"] else [])
+                           + ([("cross", SECONDARY, "hiányos hét")] if any(week[1] is None for week in stats["weather_weeks"]) else []))
+            + f'<p style="{MUTED}">Egy oszlop egy hét; minden másodiknál látszik a hét első napja és átlaghőmérséklete. Ha az oszlop teteje a '
               'halvány sávban van, a hét szokásos volt; ha felette, a klíma többet ment, ha alatta, kevesebbet, mint hasonló időben máskor.</p>',
             "<br>".join(escape(line) for line in signature_lines(stats, price))))
     if images.get("hours"):
         profile = ""
         if any(stats["hour_profile"]):
-            profile = (f'<p style="margin:18px 0 0;font-size:13px;color:{INK};"><b>Átlagos nap óránként</b> '
+            profile = (f'<p style="margin:20px 0 0;font-size:14px;color:{INK};"><b>Átlagos nap óránként</b> '
                        f'<span style="{SMALL}">legnagyobb óra: {display_number(max(stats["hour_profile"]))} kWh</span></p>'
-                       + columns(stats["hour_profile"], [f"{hour}:00" for hour in range(0, 24, 3)], LEVELS[3], 56))
+                       + columns(stats["hour_profile"], [f"{hour}:00" for hour in range(0, 24, 6)], LEVELS[3], 56)
+                       + f'<p style="margin:20px 0 0;font-size:14px;color:{INK};"><b>Napszakok aránya</b></p>'
+                       + bar_rows((name, "", f"<b>{round(share * 100)}%</b>", "", bar(float(share), LEVELS[3], 10))
+                                  for name, share in stats["dayparts"]))
         sections.append(card(
             "Mikor volt bekapcsolva a klíma?",
             picture("hours", "Óránkénti rács: melyik napon melyik órában működött a klíma. "
                              "A bekapcsolt órák szövegesen a napi táblázatban is szerepelnek.")
             + legend_html(level_labels(HOUR_LIMITS, "kikapcsolva", "kWh/óra") + ("nincs adat",)) + profile
             + f'<p style="{MUTED}">Egy négyzet egy óra az utolsó {len(stats["recent"])} lezárt napból, a legfrissebb nap felül. '
-              'Jobbra a bekapcsolt órák száma és a napi fogyasztás.</p>',
+              'A bekapcsolt órák száma és a napi fogyasztás a levél alján, a napi táblázatban van.</p>',
             escape(daypart_line(stats))))
     if line := weekday_line(stats):
         averages = [average for average, _ in stats["weekdays"]]
@@ -1046,19 +1152,23 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
             "Aktivitási naptár · elmúlt 12 hónap",
             picture("calendar", "Naptárrács az elmúlt 12 hónap napi fogyasztásáról, hetenként egy oszlop.")
             + legend_html(level_labels(DAY_LIMITS, "nem ment", "kWh/nap") + ("nincs adat",))
-            + f'<p style="{MUTED}">Egy négyzet egy nap, oszloponként egy hét. Halvány keret: a telepítés előtti nap; '
+            + f'<p style="{MUTED}">Egy négyzet egy nap, oszloponként egy hét, a régebbi félév felül (ha van adata). Halvány keret: a telepítés előtti nap; '
               'sötétebb keret: hiányzó adat.</p>',
             f'<b>{sum(value >= STANDBY for value in year.values())} napon</b> ment a klíma, összesen '
             f'<b>{display_number(sum(year.values()))} kWh</b> ({hu_range(max(start, first_day), yesterday, True)}).'))
 
     window = hu_range(stats["window_first"], yesterday) if stats["window_span"] else "nincs lezárt nap"
     if images.get("chart"):
-        weather = " Alul a napi átlaghőmérséklet." if any(day in stats["temperatures"] for day in chart_days(stats)) else ""
+        shown = chart_days(stats)
+        weather = " Alul a napi átlaghőmérséklet." if any(day in stats["temperatures"] for day in shown) else ""
         sections.append(card(
-            f"Napi fogyasztás · utolsó {len(chart_days(stats))} nap",
+            f"Napi fogyasztás · utolsó {len(shown)} nap",
             picture("chart", "Napi fogyasztás oszlopdiagram 7 napos mozgóátlaggal. "
                              "A pontos értékek a táblázatban és a csatolt CSV-ben szerepelnek.")
-            + f'<p style="{MUTED}">Sötétkék oszlop: az utolsó 7 nap; a szám a legnagyobb napot jelöli.{weather}</p>'))
+            + legend_items([("box", LEVELS[2], "napi fogyasztás"), ("box", BRAND, "utolsó 7 nap"), ("line", INK, "7 napos átlag")]
+                           + ([("dash", SECONDARY, "30 napos átlag")] if stats["average"] is not None else [])
+                           + ([("cross", SECONDARY, "hiányzó adat")] if any(day not in stats["known"] for day in shown) else []))
+            + f'<p style="{MUTED}">A szám a legnagyobb napot jelöli.{weather}</p>'))
     usage = (f'Az utolsó 30 napból <b>{stats["active_days"]}</b> napon ment a klíma, <b>{stats["zero_days"]}</b> napon nem.'
              if stats["window_days"] else "")
     sections.append(card("Napi értékek · utolsó 30 nap", tile_rows([
@@ -1070,29 +1180,32 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
         tile("Legkisebb használati nap", display_number(stats["minimum"]), "kWh",
              hu_date(stats["minimum_date"], weekday=True) if stats["minimum_date"] else "Egyik napon sem ment a klíma")])
         + f'<p style="{MUTED}">{window} · {stats["window_days"]}/{stats["window_span"]} nap jelentett adattal</p>', usage))
+    if bands := band_rows(stats):
+        sections.append(card("Napok megoszlása · utolsó 30 nap", bar_rows(
+            (label if index == 0 else f"{label} kWh".replace(" kWh kWh", " kWh"), "", f"<b>{count}</b> nap", "",
+             bar(count / stats["window_days"], LEVELS[index], 10)) for index, (label, count) in enumerate(bands)),
+            "Hány napon mennyit fogyasztott a klíma."))
+    if extra := extra_rows(stats, price):
+        sections.append(card("További statisztikák", value_rows(extra)))
 
     current_label, previous_label, comparison = month_labels(stats)
     month_tiles = tile_rows([
         tile(current_label, display_number(stats["monthly_total"]), "kWh",
              f'{hu_range(stats["month_first"], yesterday) if stats["monthly_span"] else "—"} · '
-             f'{stats["monthly_days"]}/{stats["monthly_span"]} nap · {cost_text(stats["monthly_total"], price) or "—"}',
-             f'<div style="margin-top:4px;font-size:11px;color:{INK};line-height:1.5;">{escape(comparison)}</div>'
-             if comparison else ""),
+             f'{stats["monthly_days"]}/{stats["monthly_span"]} nap · {cost_text(stats["monthly_total"], price) or "—"}'),
         tile(previous_label, display_number(stats["previous_month_total"]), "kWh",
              f'{stats["previous_month_days"]}/{stats["previous_month_span"]} nap adata · '
              f'{cost_text(stats["previous_month_total"], price) or "—"}')])
     month_max = max((month["total"] for month in stats["months"] if month["total"] is not None), default=0)
-    month_rows = "".join(
-        f'<tr><td width="30%" style="padding:6px 0;font-size:13px;">{month["month"].year}. {MONTH_NAMES[month["month"].month - 1]}</td>'
-        f'<td width="36%" style="padding:6px 8px;">'
-        f'{bar(float(month["total"] / month_max) if month["total"] and month_max else 0, BRAND if month["complete"] else LEVELS[2], 12)}</td>'
-        f'<td width="34%" align="right" style="padding:6px 0;font-size:13px;line-height:1.4;"><b>{display_number(month["total"])}</b> kWh<br>'
-        f'<span style="{SMALL}">{cost_text(month["total"], price)} · {display_number(month["average"])} kWh/nap</span></td></tr>'
+    month_rows = bar_rows(
+        (f'{month["month"].year}. {MONTH_NAMES[month["month"].month - 1]}', f'{display_number(month["average"])} kWh/nap',
+         f'<b>{display_number(month["total"])}</b> kWh', cost_text(month["total"], price),
+         bar(float(month["total"] / month_max) if month["total"] and month_max else 0, BRAND if month["complete"] else LEVELS[2], 12))
         for month in stats["months"])
-    monthly = (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:6px 0 0;">{month_rows}</table>'
-               f'<p style="{MUTED}">Világosabb sáv: nem teljes hónap. A kWh/nap érték ezeket is összehasonlíthatóvá teszi.</p>'
-               if month_rows else "")
-    sections.append(card("Havi fogyasztás", month_tiles + monthly))
+    compared = f'<p style="margin:12px 0 0;font-size:14px;line-height:1.6;">{escape(comparison)}</p>' if comparison else ""
+    monthly = (f'{month_rows}<p style="{MUTED}">Világosabb sáv: nem teljes hónap. A kWh/nap érték ezeket is összehasonlíthatóvá teszi.</p>'
+               if stats["months"] else "")
+    sections.append(card("Havi fogyasztás", month_tiles + compared + monthly))
     if records := record_rows(stats):
         sections.append(card("Rekordok a telepítés óta", value_rows(records)))
 
@@ -1102,21 +1215,22 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
         value = stats["known"].get(day)
         label, color, background = STATUS_LABELS.get(stats["statuses"].get(day), ("Ismeretlen", SECONDARY, "#eef2f7"))
         badge = ("" if stats["statuses"].get(day) == "reported" else
-                 f'<span style="padding:3px 6px;border-radius:4px;background:{background};color:{color};font-size:11px;">{label}</span>')
+                 f'<span style="padding:3px 6px;border-radius:4px;background:{background};color:{color};font-size:12px;">{label}</span>')
         hours = stats["hours"].get(day)
         running_hours = "" if hours is None else (
-            f'<div style="margin-top:4px;{SMALL}"><span style="color:{INK};">{on_ranges(hours)}</span> · '
-            f'{on_hours(hours)} óra</div>' if on_hours(hours) else f'<div style="{SMALL}">Egész nap kikapcsolva</div>')
+            f'<div style="margin-top:6px;font-size:13px;line-height:1.6;"><b>{on_hours(hours)} óra</b> · '
+            f'{", ".join(f"""<span style="white-space:nowrap;">{part}</span>""" for part in on_ranges(hours).replace(":00", "").split(", "))}'
+            f' óra között</div>' if on_hours(hours) else f'<div style="{SMALL}">Egész nap kikapcsolva</div>')
         temperature = (f'<br><span style="{SMALL}">{display_celsius(stats["temperatures"][day])}</span>'
                        if day in stats["temperatures"] else "")
         peak = value is not None and value == table_max and value > 0
-        cell = f'padding:9px 4px;border-bottom:1px solid {LINE};vertical-align:top;{"background:#f1f6fc;" if peak else ""}'
+        cell = f'padding:9px 5px;border-bottom:1px solid {LINE};vertical-align:top;{"background:#f1f6fc;" if peak else ""}'
         amount = bar(float(value / table_max) if table_max else 0, BRAND, 8) if value and value >= STANDBY else badge
         table_rows.append(
             f'<tr><td style="{cell}white-space:nowrap;">{hu_date(day)} <span style="{SMALL}">'
             f'{WEEKDAYS[day.weekday()]}</span>{temperature}</td>'
-            f'<td width="55%" style="{cell}">{amount}{running_hours}</td>'
-            f'<td align="right" style="{cell}white-space:nowrap;"><b>{display_number(value)}</b>{" kWh" if value is not None else ""}</td></tr>')
+            f'<td width="52%" style="{cell}">{amount}{running_hours}</td>'
+            f'<td align="right" style="{cell}white-space:nowrap;"><b>{display_number(value)}</b></td></tr>')
     table_body = "".join(table_rows) or '<tr><td colspan="3" style="padding:12px;">Nincs elérhető napi adat.</td></tr>'
     head = f"padding:8px 4px;border-bottom:2px solid {LINE};"
     quality = missing_text(stats)
@@ -1124,17 +1238,17 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
                f'font-size:13px;line-height:1.7;color:{TEXT};">{quality}</div>' if quality else "")
     sections.append(card(
         "Legutóbbi 14 nap",
-        f'<table width="100%" cellspacing="0" cellpadding="0" style="font-size:13px;"><thead><tr style="color:{SECONDARY};font-size:12px;">'
-        f'<th scope="col" align="left" style="{head}">Nap</th><th scope="col" align="left" style="{head}">Fogyasztás és bekapcsolt időszakok</th>'
+        f'<table width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;"><thead><tr style="color:{SECONDARY};font-size:13px;">'
+        f'<th scope="col" align="left" style="{head}">Nap</th><th scope="col" align="left" style="{head}">Mikor ment a klíma?</th>'
         f'<th scope="col" align="right" style="{head}">kWh</th></tr></thead><tbody>'
         f'{table_body}</tbody></table>{quality}',
         "A kiemelt sor a legnagyobb nap. A teljes időszak a CSV-mellékletben található."))
     sections.append(card("Hogyan olvasd a riportot?", "".join(
-        f'<p style="margin:8px 0;font-size:12px;color:{SECONDARY};line-height:1.6;"><b style="color:{INK};">{escape(label)}:</b> {escape(text)}</p>'
+        f'<p style="margin:10px 0;font-size:13px;color:{SECONDARY};line-height:1.65;"><b style="color:{INK};">{escape(label)}:</b> {escape(text)}</p>'
         for label, text in explanations(stats, price))))
     weather_credit = " Időjárási adat: Open-Meteo.com (CC BY 4.0)." if stats["temperatures"] else ""
-    return f'''<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body style="margin:0;background:#e9eef5;font-family:Arial,Helvetica,sans-serif;color:{TEXT};">
+    return keep_together(f'''<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;-webkit-text-size-adjust:100%;background:#e9eef5;font-family:Arial,Helvetica,sans-serif;color:{TEXT};">
 <div style="display:none;max-height:0;overflow:hidden;">Utolsó 7 nap: {display_number(stats['weekly_total'])} kWh {cost_text(stats['weekly_total'], price)} · {escape(weather_verdict(stats) or weekly_headline(stats))}</div>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:20px 8px;">
 <table role="presentation" width="640" cellspacing="0" cellpadding="0" style="width:100%;max-width:640px;table-layout:fixed;">
@@ -1143,17 +1257,17 @@ def html_report(stats, total, price, images, workflow_status, trigger, generated
 <td align="right" style="padding:16px 20px;{SMALL}">AURA · ENERGIARIPORT<br>{hu_date(generated_at.date(), True)} {generated_at:%H:%M}</td></tr></table></td></tr>
 <tr><td style="padding:0 0 12px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{INK};border-radius:14px;"><tr><td style="padding:26px 22px;color:#ffffff;">
 <h1 style="margin:0;font-size:15px;line-height:1.5;">Klíma energiafogyasztás</h1>
-<div style="font-size:13px;color:#a9c1de;line-height:1.6;">Utolsó 7 lezárt nap · {hu_range(week_first, yesterday)}</div>
-<div style="margin:8px 0 0;font-size:50px;line-height:1.1;"><b>{display_number(stats['weekly_total'])}</b> <span style="font-size:20px;color:#c9d9ec;">kWh</span></div>
+<div style="font-size:14px;color:#c9d9ec;line-height:1.6;">Utolsó 7 lezárt nap · {hu_range(week_first, yesterday)}</div>
+<div style="margin:10px 0 0;font-size:46px;line-height:1.2;"><b>{display_number(stats['weekly_total'])}</b> <span style="font-size:20px;color:#c9d9ec;">kWh</span></div>
 <div style="margin:6px 0 0;font-size:16px;line-height:1.5;">{cost_text(stats['weekly_total'], price, market=True)}</div>
 <div style="margin:14px 0 0;"><span style="display:inline-block;padding:6px 10px;border-radius:6px;background:{pill_bg};color:{pill_fg};font-size:14px;font-weight:bold;line-height:1.4;">{escape(weekly_headline(stats))}</span></div>{outlook}
-<div style="margin:16px 0 0;padding-top:12px;border-top:1px solid #23466e;font-size:12px;color:#c9d9ec;line-height:1.7;">{since}<br><span style="font-size:11px;color:#a9c1de;">{escape(price_note(price))}</span></div></td></tr></table></td></tr>
+<div style="margin:16px 0 0;padding-top:12px;border-top:1px solid #23466e;font-size:14px;color:#c9d9ec;line-height:1.7;">{since}<br><span style="font-size:12px;color:#c9d9ec;">{escape(price_note(price))}</span></div></td></tr></table></td></tr>
 {''.join(sections)}
 <tr><td style="padding:6px 20px 12px;{SMALL}">
 {escape(price_note(price))}<br>
 Adatlefedettség: {display_number(stats['coverage'])}% ({stats['known_days']}/{stats['closed_days']} lezárt nap) · Futás: {escape(run)}<br>
 Képek nélkül is olvashatók a számok; a teljes napi adatsort a CSV-melléklet őrzi.{weather_credit}</td></tr>
-</table></td></tr></table></body></html>'''
+</table></td></tr></table></body></html>''')
 
 
 def plain_report(rows, stats, total, price, summary, workflow_status, trigger, generated_at):
@@ -1211,6 +1325,10 @@ def plain_report(rows, stats, total, price, summary, workflow_status, trigger, g
         lines.extend(f"{month['month'].year}. {MONTH_NAMES[month['month'].month - 1]}: {display_number(month['total'])} kWh "
                      f"({month['days']}/{month['span']} nap, {display_number(month['average'])} kWh/nap)"
                      for month in stats["months"])
+    if bands := band_rows(stats):
+        lines.extend(["", "Napok megoszlása az utolsó 30 napból (kWh/nap):", *(f"{label}: {count} nap" for label, count in bands)])
+    if extra := extra_rows(stats, price):
+        lines.extend(["", "További statisztikák:", *(f"{label}: {value} ({hint})" for label, value, hint in extra)])
     if records := record_rows(stats):
         lines.extend(["", "Rekordok a telepítés óta:", *(f"{label}: {value} ({hint})" for label, value, hint in records)])
     lines.append("")
